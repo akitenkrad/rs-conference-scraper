@@ -50,6 +50,7 @@ pub mod ndss;
 pub mod neurips;
 pub mod openalex;
 pub mod usenix;
+pub mod weis;
 
 /// ブラウザ偽装済みHTTPクライアントを生成
 pub fn build_http_client() -> Result<reqwest::Client> {

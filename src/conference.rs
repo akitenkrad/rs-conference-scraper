@@ -78,6 +78,15 @@ pub fn list_conferences() -> Vec<(&'static str, &'static str, &'static str)> {
         ("esorics", "ESORICS", "Security"),
         ("dimva", "DIMVA", "Security"),
         ("acsac", "ACSAC", "Security"),
+        ("soups", "SOUPS", "Security"),
+        ("weis", "WEIS", "Security"),
+        // Human-Computer Interaction
+        ("chi", "CHI", "HCI"),
+        // Web と社会的メディア
+        ("www", "The Web Conference (WWW)", "Web"),
+        ("icwsm", "ICWSM", "Web"),
+        // AI 全般
+        ("aaai", "AAAI", "AI"),
         // ACM
         ("kdd", "KDD", "Data Mining"),
         ("sigcomm", "ACM SIGCOMM", "Networking"),
@@ -253,6 +262,39 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
         "acsac" => Ok(Arc::new(
             crate::scraper::dblp::DblpScraper::new("acsac", "ACSAC", "acsac", 1985, current_year())
                 .with_interval(interval),
+        )),
+        // セキュリティの経済学．DBLP に新しい回が無いので公式サイトのプログラムの頁から取る
+        "weis" => Ok(Arc::new(
+            crate::scraper::weis::WeisScraper::new().with_interval(interval),
+        )),
+        // 使える安全性 (DBLP．USENIX の頁から要約は enrich で補う)
+        "soups" => Ok(Arc::new(
+            crate::scraper::dblp::DblpScraper::new("soups", "SOUPS", "soups", 2005, current_year())
+                .with_interval(interval),
+        )),
+        // CHI (DBLP)．本会議録だけに絞る (Extended Abstracts などの併催の巻を除く)
+        "chi" => Ok(Arc::new(
+            crate::scraper::dblp::DblpScraper::new("chi", "CHI", "chi", 1982, current_year())
+                .with_interval(interval)
+                .with_main_proceedings_only(),
+        )),
+        // The Web Conference (DBLP)．本会議録だけに絞る (Companion の巻を除く)
+        "www" => Ok(Arc::new(
+            crate::scraper::dblp::DblpScraper::new("www", "The Web Conference (WWW)", "www", 1994, current_year())
+                .with_interval(interval)
+                .with_main_proceedings_only(),
+        )),
+        // ICWSM (DBLP)
+        "icwsm" => Ok(Arc::new(
+            crate::scraper::dblp::DblpScraper::new("icwsm", "ICWSM", "icwsm", 2007, current_year())
+                .with_interval(interval)
+                .with_main_proceedings_only(),
+        )),
+        // AAAI (DBLP)．本会議録だけに絞る (併催のシンポジウムなどを除く)
+        "aaai" => Ok(Arc::new(
+            crate::scraper::dblp::DblpScraper::new("aaai", "AAAI", "aaai", 1980, current_year())
+                .with_interval(interval)
+                .with_main_proceedings_only(),
         )),
         // ACM conferences (DBLP)
         "kdd" => Ok(Arc::new(
