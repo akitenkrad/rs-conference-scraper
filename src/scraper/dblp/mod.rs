@@ -25,6 +25,8 @@ pub struct DblpScraper {
     interval: Duration,
     sparql_endpoint: String,
     main_proceedings_only: bool,
+    /// 本会議録に絞るときの追加条件（会議録のキー・巻のサフィックス・PACMSE）
+    main_proceedings_filter: sparql::MainProceedingsFilter,
     /// 設定されていれば，ePrint（この base URL）の OAI-PMH とタイトルで照合してアブストラクトを補う
     eprint_abstracts: Option<String>,
     paper_cache: Arc<RwLock<HashMap<String, Paper>>>,
@@ -47,6 +49,7 @@ impl DblpScraper {
             interval: DEFAULT_INTERVAL,
             sparql_endpoint: sparql::SPARQL_ENDPOINT.to_string(),
             main_proceedings_only: false,
+            main_proceedings_filter: sparql::MainProceedingsFilter::default(),
             eprint_abstracts: None,
             paper_cache: Arc::new(RwLock::new(HashMap::new())),
             cached_years: Arc::new(RwLock::new(None)),
@@ -65,8 +68,34 @@ impl DblpScraper {
     }
 
     /// `conf/{key}/{year}` の本会議録に収録された論文だけを SPARQL で取得する．
+    /// 分冊の年（`conf/{key}/{year}-1` 〜 `-4`）も本会議録として扱う．
     pub fn with_main_proceedings_only(mut self) -> Self {
         self.main_proceedings_only = true;
+        self
+    }
+
+    /// 本会議録のレコードのキーを指定する（既定は stream のキーだけ）．
+    /// SANER の 2015〜2024 年の会議録は `conf/wcre/{year}` にあるので `&["saner", "wcre"]` とする．
+    /// `with_main_proceedings_only()` のときだけ効く．
+    pub fn with_proceedings_keys(mut self, keys: &[&str]) -> Self {
+        self.main_proceedings_filter.proceedings_keys =
+            keys.iter().map(|k| k.to_string()).collect();
+        self
+    }
+
+    /// `conf/{key}/{year}{suffix}` の巻も本会議録として扱う（例: ICSE の `seis`）．
+    /// `with_main_proceedings_only()` のときだけ効く．
+    pub fn with_extra_volume_suffixes(mut self, suffixes: &[&str]) -> Self {
+        self.main_proceedings_filter.extra_volume_suffixes =
+            suffixes.iter().map(|s| s.to_string()).collect();
+        self
+    }
+
+    /// 会議の stream に属する PACMSE 誌の論文（`dblp:Article`）も含める．
+    /// FSE は 2024 年から，ISSTA は 2025 年から会議録ではなく PACMSE に載る．
+    /// `with_main_proceedings_only()` のときだけ効く．
+    pub fn with_pacmse_articles(mut self) -> Self {
+        self.main_proceedings_filter.pacmse_articles = true;
         self
     }
 
@@ -111,6 +140,7 @@ impl DblpScraper {
                 client,
                 &self.sparql_endpoint,
                 &self.dblp_key,
+                &self.main_proceedings_filter,
                 &self.conf_id,
                 year,
                 self.interval,
@@ -274,6 +304,60 @@ mod tests {
 
         let filtered = default.with_main_proceedings_only();
         assert!(filtered.main_proceedings_only);
+    }
+
+    #[test]
+    fn main_proceedings_filter_builders_set_their_fields() {
+        let default = DblpScraper::new("icse", "ICSE", "icse", 1976, 2026);
+        assert!(default.main_proceedings_filter.proceedings_keys.is_empty());
+        assert!(default.main_proceedings_filter.extra_volume_suffixes.is_empty());
+        assert!(!default.main_proceedings_filter.pacmse_articles);
+
+        let s = default
+            .with_main_proceedings_only()
+            .with_proceedings_keys(&["saner", "wcre"])
+            .with_extra_volume_suffixes(&["seis"])
+            .with_pacmse_articles();
+        assert_eq!(s.main_proceedings_filter.proceedings_keys, vec!["saner", "wcre"]);
+        assert_eq!(s.main_proceedings_filter.extra_volume_suffixes, vec!["seis"]);
+        assert!(s.main_proceedings_filter.pacmse_articles);
+    }
+
+    #[tokio::test]
+    async fn main_proceedings_only_sends_volume_and_pacmse_conditions() {
+        use wiremock::matchers::{method, path, query_param_contains};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let body = r#"{"head": {"vars": ["paper", "title"]},
+            "results": {"bindings": [
+              {"paper": {"type": "uri", "value": "https://dblp.org/rec/journals/pacmse/A25"},
+               "title": {"type": "literal", "value": "PACMSE Paper."}}
+            ]}, "meta": {"result-size-total": 1}}"#;
+        Mock::given(method("GET"))
+            .and(path("/sparql"))
+            .and(query_param_contains(
+                "query",
+                "<https://dblp.org/rec/conf/sigsoft/2025-1>",
+            ))
+            .and(query_param_contains(
+                "query",
+                "<https://dblp.org/streams/journals/pacmse>",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let scraper = DblpScraper::new("fse", "ESEC/FSE (FSE)", "sigsoft", 1993, 2026)
+            .with_interval(Duration::ZERO)
+            .with_main_proceedings_only()
+            .with_pacmse_articles()
+            .with_sparql_endpoint(&format!("{}/sparql", server.uri()));
+        let client = reqwest::Client::new();
+        let entries = scraper.fetch_paper_list(&client, 2025).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].title, "PACMSE Paper");
     }
 
     #[tokio::test]

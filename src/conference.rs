@@ -87,6 +87,15 @@ pub fn list_conferences() -> Vec<(&'static str, &'static str, &'static str)> {
         ("jcybersec", "Journal of Cybersecurity", "Security"),
         // Human-Computer Interaction
         ("chi", "CHI", "HCI"),
+        // Software Engineering
+        ("icse", "ICSE", "Software Engineering"),
+        ("fse", "ESEC/FSE (FSE)", "Software Engineering"),
+        ("ase", "ASE", "Software Engineering"),
+        ("issta", "ISSTA", "Software Engineering"),
+        ("msr", "MSR", "Software Engineering"),
+        ("icsme", "ICSME (ICSM)", "Software Engineering"),
+        ("saner", "SANER", "Software Engineering"),
+        ("esem", "ESEM", "Software Engineering"),
         // Web と社会的メディア
         ("www", "The Web Conference (WWW)", "Web"),
         ("icwsm", "ICWSM", "Web"),
@@ -146,6 +155,8 @@ pub fn has_arxiv_preprints(conference_id: &str) -> bool {
         | "gamesec"
         // Cryptography (ePrint経由でarXiv投稿もある)
         | "crypto" | "eurocrypt" | "asiacrypt" | "eprint"
+        // Software Engineering (arXiv の cs.SE への投稿が一般的)
+        | "icse" | "fse" | "ase" | "issta" | "msr" | "icsme" | "saner" | "esem"
     )
 }
 
@@ -326,6 +337,67 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
                 current_year(),
             )
             .with_interval(interval),
+        )),
+        // ソフトウェア工学の会議 (DBLP)．どれも本会議録だけに絞る (companion・ワークショップの巻を除く)
+        // ICSE．社会的影響の研究に要る SEIS トラック (`conf/icse/{year}seis`，2017〜) も本会議録に含める
+        "icse" => Ok(Arc::new(
+            crate::scraper::dblp::DblpScraper::new("icse", "ICSE", "icse", 1976, current_year())
+                .with_interval(interval)
+                .with_main_proceedings_only()
+                .with_extra_volume_suffixes(&["seis"]),
+        )),
+        // ESEC/FSE．2024 年から会議録ではなく PACMSE 誌 (dblp:Article) に載るので，それも含める
+        "fse" => Ok(Arc::new(
+            crate::scraper::dblp::DblpScraper::new(
+                "fse",
+                "ESEC/FSE (FSE)",
+                "sigsoft",
+                1993,
+                current_year(),
+            )
+            .with_interval(interval)
+            .with_main_proceedings_only()
+            .with_pacmse_articles(),
+        )),
+        "ase" => Ok(Arc::new(
+            crate::scraper::dblp::DblpScraper::new("ase", "ASE", "kbse", 1991, current_year())
+                .with_interval(interval)
+                .with_main_proceedings_only(),
+        )),
+        // ISSTA．2025 年から PACMSE 誌に載るので，それも含める
+        "issta" => Ok(Arc::new(
+            crate::scraper::dblp::DblpScraper::new("issta", "ISSTA", "issta", 1989, current_year())
+                .with_interval(interval)
+                .with_main_proceedings_only()
+                .with_pacmse_articles(),
+        )),
+        "msr" => Ok(Arc::new(
+            crate::scraper::dblp::DblpScraper::new("msr", "MSR", "msr", 2004, current_year())
+                .with_interval(interval)
+                .with_main_proceedings_only(),
+        )),
+        "icsme" => Ok(Arc::new(
+            crate::scraper::dblp::DblpScraper::new(
+                "icsme",
+                "ICSME (ICSM)",
+                "icsm",
+                1988,
+                current_year(),
+            )
+            .with_interval(interval)
+            .with_main_proceedings_only(),
+        )),
+        // SANER．stream は `conf/saner` だが，2015〜2024 年の会議録のレコードは `conf/wcre/{year}`
+        "saner" => Ok(Arc::new(
+            crate::scraper::dblp::DblpScraper::new("saner", "SANER", "saner", 2015, current_year())
+                .with_interval(interval)
+                .with_main_proceedings_only()
+                .with_proceedings_keys(&["saner", "wcre"]),
+        )),
+        "esem" => Ok(Arc::new(
+            crate::scraper::dblp::DblpScraper::new("esem", "ESEM", "esem", 2007, current_year())
+                .with_interval(interval)
+                .with_main_proceedings_only(),
         )),
         // ACM conferences (DBLP)
         "kdd" => Ok(Arc::new(
@@ -522,6 +594,39 @@ mod tests {
                 continue;
             }
             assert!(get_scraper(id, Duration::from_millis(0)).is_ok(), "{}", id);
+        }
+    }
+
+    /// ソフトウェア工学の会議 (ID, 表示名, 開始年)
+    const SOFTWARE_ENGINEERING: [(&str, &str, u16); 8] = [
+        ("icse", "ICSE", 1976),
+        ("fse", "ESEC/FSE (FSE)", 1993),
+        ("ase", "ASE", 1991),
+        ("issta", "ISSTA", 1989),
+        ("msr", "MSR", 2004),
+        ("icsme", "ICSME (ICSM)", 1988),
+        ("saner", "SANER", 2015),
+        ("esem", "ESEM", 2007),
+    ];
+
+    #[tokio::test]
+    async fn software_engineering_venues_are_dblp_scrapers_with_arxiv_tier() {
+        let all = list_conferences();
+        let client = reqwest::Client::new();
+        for (id, name, first) in SOFTWARE_ENGINEERING {
+            assert!(
+                all.contains(&(id, name, "Software Engineering")),
+                "missing {}",
+                id
+            );
+            let s = get_scraper(id, Duration::from_millis(0)).unwrap();
+            assert_eq!(s.id(), id);
+            assert_eq!(s.name(), name);
+            assert_eq!(s.backend_id(), "dblp", "{}", id);
+            let years = s.fetch_years(&client).await.unwrap();
+            assert_eq!(years.first().copied(), Some(first), "{}", id);
+            assert_eq!(years.last().copied(), Some(current_year()), "{}", id);
+            assert!(has_arxiv_preprints(id), "{}", id);
         }
     }
 

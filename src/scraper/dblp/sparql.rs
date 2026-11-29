@@ -27,38 +27,131 @@ pub const SPARQL_ENDPOINT: &str = "https://sparql.dblp.org/sparql";
 /// 1 論文につき «著者の数» 行が返る（著者がいなければ 1 行）．
 /// 集約（GROUP_CONCAT）はエンドポイント側で遅い（S&P 2026 で 26 秒）ので，平たい行で受けて手元でまとめる．
 pub(crate) fn build_query(dblp_key: &str, year: u16) -> Result<String> {
-    build_query_with_options(dblp_key, year, false)
-}
-
-pub(crate) fn build_main_proceedings_query(dblp_key: &str, year: u16) -> Result<String> {
-    build_query_with_options(dblp_key, year, true)
-}
-
-fn build_query_with_options(
-    dblp_key: &str,
-    year: u16,
-    main_proceedings_only: bool,
-) -> Result<String> {
-    if dblp_key.is_empty()
-        || !dblp_key
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        bail!("invalid DBLP stream key: {:?}", dblp_key);
-    }
-    let main_proceedings_clause = if main_proceedings_only {
-        format!("\n         dblp:publishedAsPartOf <https://dblp.org/rec/conf/{dblp_key}/{year}> ;")
-    } else {
-        String::new()
-    };
+    validate_key("stream key", dblp_key)?;
     Ok(format!(
         r#"PREFIX dblp: <https://dblp.org/rdf/schema#>
 PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
 SELECT ?paper ?title ?doc ?ord ?name WHERE {{
   ?paper a dblp:Inproceedings ;
-         dblp:publishedInStream <https://dblp.org/streams/conf/{key}> ;{main_proceedings_clause}
+         dblp:publishedInStream <https://dblp.org/streams/conf/{key}> ;
          dblp:title ?title .
-  {{ ?paper dblp:yearOfEvent "{year}"^^xsd:gYear }}
+{tail}"#,
+        key = dblp_key,
+        tail = query_tail(year),
+    ))
+}
+
+/// 本会議録の巻とみなす，`{year}` の後ろに付くサフィックス（分冊の年に対応する）．
+///
+/// ICSE 2015 は `conf/icse/2015-1` と `2015-2`，AAAI 1986 は `conf/aaai/1986-1` のように
+/// 本会議録が分冊になっている年がある．`conf/{key}/{year}` だけに一致させるとその年が 0 件になる．
+const SPLIT_VOLUME_SUFFIXES: [&str; 5] = ["", "-1", "-2", "-3", "-4"];
+
+/// PACMSE 誌（Proceedings of the ACM on Software Engineering）の stream．
+/// FSE は 2024 年から，ISSTA は 2025 年からこの誌に載る．
+const PACMSE_STREAM: &str = "https://dblp.org/streams/journals/pacmse";
+
+/// 本会議録だけに絞るときの条件
+#[derive(Debug, Clone, Default)]
+pub(crate) struct MainProceedingsFilter {
+    /// 会議録のレコードのキー（`conf/{key}/{year}` の `{key}`）．空なら stream のキーだけを使う
+    pub proceedings_keys: Vec<String>,
+    /// 分冊のサフィックスに加えて本会議録とみなす巻のサフィックス（例: ICSE の `seis`）
+    pub extra_volume_suffixes: Vec<String>,
+    /// 会議の stream に属する PACMSE 誌の論文（`dblp:Article`）も含める
+    pub pacmse_articles: bool,
+}
+
+#[cfg(test)]
+pub(crate) fn build_main_proceedings_query(dblp_key: &str, year: u16) -> Result<String> {
+    build_main_proceedings_query_with(dblp_key, year, &MainProceedingsFilter::default())
+}
+
+/// 本会議録だけに絞るクエリ．`publishedAsPartOf` の一致は `VALUES ?vol { … }` で書く
+/// （REGEX の FILTER はエンドポイント側で遅い）．
+pub(crate) fn build_main_proceedings_query_with(
+    dblp_key: &str,
+    year: u16,
+    filter: &MainProceedingsFilter,
+) -> Result<String> {
+    validate_key("stream key", dblp_key)?;
+    let default_keys = [dblp_key.to_string()];
+    let keys: &[String] = if filter.proceedings_keys.is_empty() {
+        &default_keys
+    } else {
+        &filter.proceedings_keys
+    };
+    for key in keys {
+        validate_key("proceedings key", key)?;
+    }
+    for suffix in &filter.extra_volume_suffixes {
+        validate_key("volume suffix", suffix)?;
+    }
+
+    let mut volumes = Vec::new();
+    for key in keys {
+        let suffixes = SPLIT_VOLUME_SUFFIXES
+            .iter()
+            .copied()
+            .chain(filter.extra_volume_suffixes.iter().map(String::as_str));
+        for suffix in suffixes {
+            let iri = format!("<https://dblp.org/rec/conf/{key}/{year}{suffix}>");
+            if !volumes.contains(&iri) {
+                volumes.push(iri);
+            }
+        }
+    }
+
+    let stream = format!("<https://dblp.org/streams/conf/{dblp_key}>");
+    let pattern = if filter.pacmse_articles {
+        let values = volumes
+            .iter()
+            .map(|v| format!("      {v}\n"))
+            .collect::<String>();
+        format!(
+            r#"  ?paper dblp:publishedInStream {stream} ;
+         dblp:title ?title .
+  {{
+    VALUES ?vol {{
+{values}    }}
+    ?paper a dblp:Inproceedings ;
+           dblp:publishedAsPartOf ?vol .
+  }}
+  UNION
+  {{
+    ?paper a dblp:Article ;
+           dblp:publishedInStream <{PACMSE_STREAM}> .
+  }}
+"#
+        )
+    } else {
+        let values = volumes
+            .iter()
+            .map(|v| format!("    {v}\n"))
+            .collect::<String>();
+        format!(
+            r#"  VALUES ?vol {{
+{values}  }}
+  ?paper a dblp:Inproceedings ;
+         dblp:publishedInStream {stream} ;
+         dblp:publishedAsPartOf ?vol ;
+         dblp:title ?title .
+"#
+        )
+    };
+    Ok(format!(
+        r#"PREFIX dblp: <https://dblp.org/rdf/schema#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT ?paper ?title ?doc ?ord ?name WHERE {{
+{pattern}{tail}"#,
+        tail = query_tail(year),
+    ))
+}
+
+/// 年の条件と，DOI・著者の OPTIONAL（クエリの末尾．`}` まで含む）
+fn query_tail(year: u16) -> String {
+    format!(
+        r#"  {{ ?paper dblp:yearOfEvent "{year}"^^xsd:gYear }}
   UNION
   {{ ?paper dblp:yearOfPublication "{year}"^^xsd:gYear .
      FILTER NOT EXISTS {{ ?paper dblp:yearOfEvent ?event }} }}
@@ -66,11 +159,20 @@ SELECT ?paper ?title ?doc ?ord ?name WHERE {{
   OPTIONAL {{ ?paper dblp:hasSignature ?sig .
              ?sig dblp:signatureOrdinal ?ord ;
                   dblp:signatureDblpName ?name . }}
-}}"#,
-        key = dblp_key,
-        year = year,
-        main_proceedings_clause = main_proceedings_clause,
-    ))
+}}"#
+    )
+}
+
+/// IRI に埋め込むキー・サフィックスは英数字と `-`・`_` だけを許す
+fn validate_key(kind: &str, key: &str) -> Result<()> {
+    if key.is_empty()
+        || !key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        bail!("invalid DBLP {}: {:?}", kind, key);
+    }
+    Ok(())
 }
 
 #[derive(Debug, Deserialize)]
@@ -181,15 +283,16 @@ pub async fn fetch_papers_for_year(
     fetch_papers_for_year_with_query(client, endpoint, conf_id, year, interval, query).await
 }
 
-pub async fn fetch_main_proceedings_papers_for_year(
+pub(crate) async fn fetch_main_proceedings_papers_for_year(
     client: &reqwest::Client,
     endpoint: &str,
     dblp_key: &str,
+    filter: &MainProceedingsFilter,
     conf_id: &str,
     year: u16,
     interval: Duration,
 ) -> Result<Vec<Paper>> {
-    let query = build_main_proceedings_query(dblp_key, year)?;
+    let query = build_main_proceedings_query_with(dblp_key, year, filter)?;
     fetch_papers_for_year_with_query(client, endpoint, conf_id, year, interval, query).await
 }
 
@@ -277,11 +380,173 @@ mod tests {
     #[test]
     fn main_proceedings_query_filters_by_proceedings_record() {
         let q = build_main_proceedings_query("uss", 2008).unwrap();
+        assert!(q.contains("dblp:publishedAsPartOf ?vol"), "{}", q);
         assert!(
-            q.contains("dblp:publishedAsPartOf <https://dblp.org/rec/conf/uss/2008>"),
+            q.contains("<https://dblp.org/rec/conf/uss/2008>"),
             "{}",
             q
         );
+        assert!(q.contains("a dblp:Inproceedings"), "{}", q);
+        assert!(!q.contains("dblp:Article"), "{}", q);
+        assert!(!q.contains("FILTER REGEX"), "{}", q);
+    }
+
+    /// `VALUES ?vol { … }` に並んだ IRI を順に取り出す
+    fn volumes(q: &str) -> Vec<&str> {
+        let start = q.find("VALUES ?vol {").expect("no VALUES") + "VALUES ?vol {".len();
+        let end = start + q[start..].find('}').unwrap();
+        q[start..end].split_whitespace().collect()
+    }
+
+    #[test]
+    fn main_proceedings_query_accepts_split_volumes() {
+        // ICSE 2015 の本会議録は `conf/icse/2015-1` と `2015-2` に分かれている
+        let q = build_main_proceedings_query("icse", 2015).unwrap();
+        assert_eq!(
+            volumes(&q),
+            vec![
+                "<https://dblp.org/rec/conf/icse/2015>",
+                "<https://dblp.org/rec/conf/icse/2015-1>",
+                "<https://dblp.org/rec/conf/icse/2015-2>",
+                "<https://dblp.org/rec/conf/icse/2015-3>",
+                "<https://dblp.org/rec/conf/icse/2015-4>",
+            ]
+        );
+        // 既定の会議 (AAAI 1986 など) にも効く
+        let q = build_main_proceedings_query("aaai", 1986).unwrap();
+        assert!(volumes(&q).contains(&"<https://dblp.org/rec/conf/aaai/1986-1>"));
+    }
+
+    #[test]
+    fn main_proceedings_query_lists_every_proceedings_key() {
+        let filter = MainProceedingsFilter {
+            proceedings_keys: vec!["saner".to_string(), "wcre".to_string()],
+            ..Default::default()
+        };
+        let q = build_main_proceedings_query_with("saner", 2020, &filter).unwrap();
+        let vols = volumes(&q);
+        assert_eq!(vols.len(), 10, "{}", q);
+        assert_eq!(vols[0], "<https://dblp.org/rec/conf/saner/2020>");
+        assert_eq!(vols[5], "<https://dblp.org/rec/conf/wcre/2020>");
+        assert!(vols.contains(&"<https://dblp.org/rec/conf/wcre/2020-2>"));
+        // stream は会議のキーのまま
+        assert!(q.contains("<https://dblp.org/streams/conf/saner>"), "{}", q);
+        assert!(!q.contains("streams/conf/wcre"), "{}", q);
+    }
+
+    #[test]
+    fn main_proceedings_query_adds_extra_volume_suffixes() {
+        let filter = MainProceedingsFilter {
+            extra_volume_suffixes: vec!["seis".to_string()],
+            ..Default::default()
+        };
+        let q = build_main_proceedings_query_with("icse", 2020, &filter).unwrap();
+        let vols = volumes(&q);
+        assert_eq!(vols.len(), 6, "{}", q);
+        assert_eq!(vols[5], "<https://dblp.org/rec/conf/icse/2020seis>");
+        // companion や NIER は入れない
+        assert!(!q.contains("2020c>"), "{}", q);
+        assert!(!q.contains("2020nier>"), "{}", q);
+    }
+
+    #[test]
+    fn main_proceedings_query_with_pacmse_unions_articles() {
+        let filter = MainProceedingsFilter {
+            pacmse_articles: true,
+            ..Default::default()
+        };
+        let q = build_main_proceedings_query_with("sigsoft", 2025, &filter).unwrap();
+        // どちらの分岐も会議の stream に属する
+        assert!(
+            q.contains(
+                "?paper dblp:publishedInStream <https://dblp.org/streams/conf/sigsoft> ;"
+            ),
+            "{}",
+            q
+        );
+        // 会議録の分岐: Inproceedings かつ本会議録の巻
+        assert!(
+            q.contains("?paper a dblp:Inproceedings ;\n           dblp:publishedAsPartOf ?vol ."),
+            "{}",
+            q
+        );
+        // 論文誌の分岐: Article かつ PACMSE の stream．巻の条件は課さない
+        let article = q
+            .split("UNION")
+            .find(|part| part.contains("dblp:Article"))
+            .expect("no Article branch");
+        assert!(
+            article.contains("dblp:publishedInStream <https://dblp.org/streams/journals/pacmse>"),
+            "{}",
+            q
+        );
+        assert!(!article.contains("publishedAsPartOf"), "{}", q);
+        // 年は出版年でも拾う (PACMSE の論文には開催年が無い)
+        assert!(
+            q.contains(r#"dblp:yearOfPublication "2025"^^xsd:gYear"#),
+            "{}",
+            q
+        );
+        assert_eq!(volumes(&q).len(), 5, "{}", q);
+    }
+
+    #[test]
+    fn main_proceedings_query_rejects_unsafe_keys_and_suffixes() {
+        for bad in ["", "sp> } #", "a b", "sp\"", "../x"] {
+            assert!(
+                build_main_proceedings_query(bad, 2024).is_err(),
+                "accepted stream key {:?}",
+                bad
+            );
+            let keys = MainProceedingsFilter {
+                proceedings_keys: vec!["saner".to_string(), bad.to_string()],
+                ..Default::default()
+            };
+            assert!(
+                build_main_proceedings_query_with("saner", 2024, &keys).is_err(),
+                "accepted proceedings key {:?}",
+                bad
+            );
+            let suffixes = MainProceedingsFilter {
+                extra_volume_suffixes: vec![bad.to_string()],
+                ..Default::default()
+            };
+            assert!(
+                build_main_proceedings_query_with("icse", 2024, &suffixes).is_err(),
+                "accepted volume suffix {:?}",
+                bad
+            );
+        }
+    }
+
+    #[test]
+    fn article_rows_parse_like_inproceedings() {
+        // PACMSE の論文 (dblp:Article) も同じ形の行で返り，同じく Paper になる
+        let p = "https://dblp.org/rec/journals/pacmse/SmithJ25";
+        let body = response(
+            &[
+                binding(
+                    p,
+                    "An FSE Paper.",
+                    Some("https://doi.org/10.1145/3715001"),
+                    Some((2, "Jones")),
+                ),
+                binding(
+                    p,
+                    "An FSE Paper.",
+                    Some("https://doi.org/10.1145/3715001"),
+                    Some((1, "Smith")),
+                ),
+            ],
+            Some(2),
+        );
+        let papers = parse_response(&body, "fse", 2025).unwrap();
+        assert_eq!(papers.len(), 1);
+        assert_eq!(papers[0].title, "An FSE Paper");
+        assert_eq!(papers[0].authors, vec!["Smith", "Jones"]);
+        assert_eq!(papers[0].url, "https://doi.org/10.1145/3715001");
+        assert_eq!(papers[0].conference, "fse");
+        assert_eq!(papers[0].year, 2025);
     }
 
     #[test]
