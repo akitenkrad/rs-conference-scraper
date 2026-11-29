@@ -45,6 +45,7 @@ pub mod eprint;
 pub mod iclr;
 pub mod icml;
 pub mod jasss;
+pub mod miniconf;
 pub mod ndss;
 pub mod neurips;
 pub mod openalex;
