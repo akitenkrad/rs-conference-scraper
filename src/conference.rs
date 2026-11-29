@@ -346,7 +346,8 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
                 .with_main_proceedings_only()
                 .with_extra_volume_suffixes(&["seis"]),
         )),
-        // ESEC/FSE．2024 年から会議録ではなく PACMSE 誌 (dblp:Article) に載るので，それも含める
+        // ESEC/FSE．2024 年から会議録ではなく PACMSE 誌 (dblp:Article) に載るので，それも含める．
+        // 1997・1999 年の合同開催の会議録は `conf/esec/{year}` (LNCS) にあるので，そのキーも引く
         "fse" => Ok(Arc::new(
             crate::scraper::dblp::DblpScraper::new(
                 "fse",
@@ -357,6 +358,7 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
             )
             .with_interval(interval)
             .with_main_proceedings_only()
+            .with_proceedings_keys(&["sigsoft", "esec"])
             .with_pacmse_articles(),
         )),
         "ase" => Ok(Arc::new(
