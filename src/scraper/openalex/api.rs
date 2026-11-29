@@ -187,10 +187,37 @@ fn work_to_paper(w: &Work, conf_id: &str) -> Option<Paper> {
 // 公開API
 // ---------------------------------------------------------------------------
 
-/// OpenAlex Works API から指定 ISSN・指定年の論文を取得（cursor ページネーション対応）
+/// OpenAlex Works API の基底 URL
+pub const OPENALEX_WORKS_URL: &str = "https://api.openalex.org/works";
+
+/// `filter` パラメータを組み立てる．
+///
+/// 複数の ISSN は `|` でつなぐと OR になる（印刷版と電子版のどちらで登録されていても拾うため）．
+/// 例: `primary_location.source.issn:0025-1909|1526-5501,publication_year:2024`
+pub fn build_filter(issns: &[String], year: u16) -> String {
+    format!(
+        "primary_location.source.issn:{},publication_year:{}",
+        issns.join("|"),
+        year
+    )
+}
+
+/// OpenAlex Works API から指定 ISSN 群・指定年の論文を取得（cursor ページネーション対応）
 pub async fn fetch_papers_for_year(
     client: &reqwest::Client,
-    issn: &str,
+    issns: &[String],
+    conf_id: &str,
+    year: u16,
+    interval: Duration,
+) -> Result<Vec<Paper>> {
+    fetch_papers_for_year_at(client, OPENALEX_WORKS_URL, issns, conf_id, year, interval).await
+}
+
+/// `fetch_papers_for_year` の本体．基底 URL を差し替えられる（テストで wiremock に向けるため）．
+pub(crate) async fn fetch_papers_for_year_at(
+    client: &reqwest::Client,
+    base_url: &str,
+    issns: &[String],
     conf_id: &str,
     year: u16,
     interval: Duration,
@@ -198,25 +225,23 @@ pub async fn fetch_papers_for_year(
     let mut papers = Vec::new();
     let mut cursor = "*".to_string();
     let select = "title,authorships,abstract_inverted_index,doi,primary_location,publication_year,type,concepts";
+    let filter = build_filter(issns, year);
+    let issn_label = issns.join("|");
 
     loop {
-        let mut url = reqwest::Url::parse("https://api.openalex.org/works")
-            .context("Failed to parse OpenAlex base URL")?;
+        let mut url =
+            reqwest::Url::parse(base_url).context("Failed to parse OpenAlex base URL")?;
         url.query_pairs_mut()
-            .append_pair(
-                "filter",
-                &format!(
-                    "primary_location.source.issn:{},publication_year:{}",
-                    issn, year
-                ),
-            )
+            .append_pair("filter", &filter)
             .append_pair("per_page", &PAGE_SIZE.to_string())
             .append_pair("cursor", &cursor)
             .append_pair("select", select);
 
         let body = fetch_with_sleep(client, url.as_str(), interval)
             .await
-            .with_context(|| format!("OpenAlex fetch failed for ISSN {} year {}", issn, year))?;
+            .with_context(|| {
+                format!("OpenAlex fetch failed for ISSN {} year {}", issn_label, year)
+            })?;
 
         let resp: OpenAlexResponse =
             serde_json::from_str(&body).context("Failed to parse OpenAlex response")?;
@@ -414,5 +439,67 @@ mod tests {
         }"#;
         let r: OpenAlexResponse = serde_json::from_str(json).unwrap();
         assert!(r.meta.next_cursor.is_none());
+    }
+
+    #[test]
+    fn build_filter_single_issn_is_unchanged() {
+        let f = build_filter(&["0022-250X".to_string()], 2024);
+        assert_eq!(f, "primary_location.source.issn:0022-250X,publication_year:2024");
+    }
+
+    #[test]
+    fn build_filter_joins_multiple_issns_with_or() {
+        let f = build_filter(&["0025-1909".to_string(), "1526-5501".to_string()], 1999);
+        assert_eq!(
+            f,
+            "primary_location.source.issn:0025-1909|1526-5501,publication_year:1999"
+        );
+    }
+
+    #[tokio::test]
+    async fn fetch_sends_or_filter_and_follows_cursor() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let filter = "primary_location.source.issn:2057-2085|2057-2093,publication_year:2020";
+        Mock::given(method("GET"))
+            .and(path("/works"))
+            .and(query_param("filter", filter))
+            .and(query_param("cursor", "*"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"meta": {"count": 2, "next_cursor": "NEXT"},
+                    "results": [{"title": "First", "type": "article", "publication_year": 2020}]}"#,
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/works"))
+            .and(query_param("filter", filter))
+            .and(query_param("cursor", "NEXT"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"meta": {"count": 2, "next_cursor": null},
+                    "results": [{"title": "Second", "type": "article", "publication_year": 2020}]}"#,
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = reqwest::Client::new();
+        let issns = vec!["2057-2085".to_string(), "2057-2093".to_string()];
+        let papers = fetch_papers_for_year_at(
+            &client,
+            &format!("{}/works", server.uri()),
+            &issns,
+            "jcybersec",
+            2020,
+            Duration::from_millis(0),
+        )
+        .await
+        .unwrap();
+        let titles: Vec<&str> = papers.iter().map(|p| p.title.as_str()).collect();
+        assert_eq!(titles, vec!["First", "Second"]);
+        assert!(papers.iter().all(|p| p.conference == "jcybersec"));
     }
 }

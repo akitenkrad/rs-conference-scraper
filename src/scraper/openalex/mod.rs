@@ -17,7 +17,8 @@ const DEFAULT_INTERVAL: Duration = Duration::from_millis(150);
 pub struct OpenAlexScraper {
     conf_id: String,
     conf_name: String,
-    issn: String,
+    /// 照合する ISSN（印刷版・電子版など）．先頭は `new` に渡したもの．OR で照合する
+    issns: Vec<String>,
     year_range: (u16, u16),
     interval: Duration,
     paper_cache: Arc<RwLock<HashMap<String, Paper>>>,
@@ -29,7 +30,7 @@ impl OpenAlexScraper {
         Self {
             conf_id: conf_id.to_string(),
             conf_name: conf_name.to_string(),
-            issn: issn.to_string(),
+            issns: vec![issn.to_string()],
             year_range: (year_start, year_end),
             interval: DEFAULT_INTERVAL,
             paper_cache: Arc::new(RwLock::new(HashMap::new())),
@@ -40,6 +41,24 @@ impl OpenAlexScraper {
     pub fn with_interval(mut self, interval: Duration) -> Self {
         self.interval = interval;
         self
+    }
+
+    /// 照合する ISSN を足す（印刷版と電子版の両方を持つ誌向け）．
+    /// OpenAlex の `primary_location.source.issn` はどちらか片方だけのことがあるので，両方を OR で引く．
+    /// 既に持っている ISSN は重ねない．
+    pub fn with_additional_issns(mut self, issns: &[&str]) -> Self {
+        for issn in issns {
+            if !self.issns.iter().any(|i| i == issn) {
+                self.issns.push(issn.to_string());
+            }
+        }
+        self
+    }
+
+    /// 照合する ISSN の一覧
+    #[cfg(test)]
+    pub fn issns(&self) -> &[String] {
+        &self.issns
     }
 
     /// 指定年の論文がキャッシュになければ OpenAlex から取得してキャッシュに保存
@@ -53,7 +72,7 @@ impl OpenAlexScraper {
         }
 
         let papers =
-            api::fetch_papers_for_year(client, &self.issn, &self.conf_id, year, self.interval)
+            api::fetch_papers_for_year(client, &self.issns, &self.conf_id, year, self.interval)
                 .await?;
 
         let mut cache = self.paper_cache.write().await;
@@ -134,6 +153,23 @@ mod tests {
         assert_eq!(s.id(), "jms");
         assert_eq!(s.name(), "J. Math. Sociol.");
         assert_eq!(s.backend_id(), "openalex");
+    }
+
+    #[test]
+    fn single_issn_by_default() {
+        let s = OpenAlexScraper::new("jms", "J. Math. Sociol.", "0022-250X", 1971, 2025);
+        assert_eq!(s.issns(), ["0022-250X"]);
+    }
+
+    #[test]
+    fn additional_issns_are_appended_without_duplicates() {
+        let s = OpenAlexScraper::new("mnsc", "Management Science", "0025-1909", 1954, 2025)
+            .with_additional_issns(&["1526-5501", "0025-1909"]);
+        assert_eq!(s.issns(), ["0025-1909", "1526-5501"]);
+        assert_eq!(
+            api::build_filter(s.issns(), 2024),
+            "primary_location.source.issn:0025-1909|1526-5501,publication_year:2024"
+        );
     }
 
     #[tokio::test]

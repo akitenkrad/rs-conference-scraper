@@ -35,6 +35,10 @@
 | | `dimva` | DIMVA | 2004– |
 | | `acsac` | ACSAC | 1985– |
 | | `cns` | IEEE CNS | 2013– |
+| | `soups` | SOUPS | 2005– |
+| | `weis` | WEIS | 2020–2023, 2026 |
+| | `gamesec` | GameSec | 2010– |
+| | `jcybersec` | Journal of Cybersecurity | 2015– |
 | **Cryptography** | `crypto` | CRYPTO | 1981– |
 | | `eurocrypt` | EUROCRYPT | 1985– |
 | | `asiacrypt` | ASIACRYPT | 1991– |
@@ -45,11 +49,18 @@
 | **Data Mining** | `kdd` | KDD | 1995– |
 | | `icdm` | IEEE ICDM | 2001– |
 | **Multi-Agent** | `aamas` | AAMAS | 2013– |
+| **AI** | `aaai` | AAAI | 1980– |
+| | `ijcai` | IJCAI | 1969– (biennial until 2015) |
+| **HCI** | `chi` | CHI | 1982– |
+| **Web** | `www` | The Web Conference (WWW) | 1994– |
+| | `icwsm` | ICWSM | 2007– |
 | **Simulation** | `jasss` | JASSS | 1998– |
 | | `wsc` | WSC | 1968– |
 | | `sng` | Simulation & Gaming (SAGE) | 1976– |
 | | `jasag-sng` | シミュレーション&ゲーミング (JASAG) | 1991– |
 | **Sociology** | `jms` | J. Math. Sociol. | 1971– |
+| **Management** | `mnsc` | Management Science | 1954– |
+| **Risk** | `risa` | Risk Analysis | 1981– |
 | **Japanese** | `tjsai` | 人工知能学会論文誌 | 1986– |
 | | `ipsj-jnl` | 情報処理学会論文誌 | 1960– |
 | | `ieice-d` | 電子情報通信学会論文誌D | 1985– |
@@ -68,11 +79,13 @@ Years run up to the current year. Asking for an edition that has not been publis
 | USENIX Security | usenix.org | HTML scrape (10 s crawl delay) | Yes |
 | NDSS | ndss-symposium.org | HTML scrape (2-pass) | Yes |
 | AAMAS | ifaamas.org | HTML scrape | No |
-| IEEE S&P, CCS, DSN, RAID, ESORICS, DIMVA, ACSAC, CNS, INFOCOM, SIGCOMM, IMC, KDD, ICDM, WSC | DBLP SPARQL endpoint (sparql.dblp.org); Search API and XML as fallbacks | SPARQL (JSON results) | No |
+| IEEE S&P, CCS, DSN, RAID, ESORICS, DIMVA, ACSAC, CNS, SOUPS, GameSec, IJCAI, INFOCOM, SIGCOMM, IMC, KDD, ICDM, WSC | DBLP SPARQL endpoint (sparql.dblp.org); Search API and XML as fallbacks | SPARQL (JSON results) | No |
+| CHI, WWW, ICWSM, AAAI | DBLP SPARQL endpoint, main proceedings only (no fallback) | SPARQL (JSON results) | No |
+| WEIS | Program page of each year's site (`weis<year>.econinfosec.org`) | HTML scrape | No (PDF URLs for `enrich`) |
 | CRYPTO, EUROCRYPT, ASIACRYPT | DBLP SPARQL endpoint; abstracts from the ePrint OAI-PMH feed, matched by title | SPARQL + OAI-PMH | Partial |
 | IACR ePrint | eprint.iacr.org OAI-PMH (CC0 metadata) | OAI-PMH bulk harvest | Yes |
 | JASSS | jasss.org | HTML scrape | Yes |
-| J. Math. Sociol., Simulation & Gaming | OpenAlex API (api.openalex.org) | JSON API (ISSN filter) | Partial |
+| J. Math. Sociol., Simulation & Gaming, Management Science, Risk Analysis, Journal of Cybersecurity | OpenAlex API (api.openalex.org) | JSON API (ISSN filter) | Partial |
 | TJSAI, IPSJ-JNL, IEICE-D, JASAG SG | CiNii Research API (cir.nii.ac.jp) | JSON-LD API (ISSN filter, requires `CINII_APPID`) | Partial (license-gated) |
 
 Venues marked **No** or **Partial** can be completed with [`enrich`](cli.md#enrich).
@@ -86,6 +99,18 @@ Venues marked **No** or **Partial** can be completed with [`enrich`](cli.md#enri
 - If the SPARQL endpoint fails, the DBLP Search API and then the XML proceedings export are tried. These HTML-facing services may answer with a bot-challenge page; the sync then reports the year as incomplete.
 - Author names keep DBLP's disambiguation suffix (e.g. `Ting Chen 0002`).
 - Two DBLP records with the same title collapse into one paper, because paper IDs are derived from titles.
+- CHI, WWW, ICWSM and AAAI are restricted to the main proceedings: only papers that are part of the proceedings record `conf/<key>/<year>` are kept, which drops companion volumes such as CHI Extended Abstracts or the WWW Companion. The Search API and XML fallbacks cannot apply this restriction, so they are not used for these venues.
+- IJCAI is not restricted to the main proceedings, because the IJCAI-99 proceedings record is `conf/ijcai/99` rather than `conf/ijcai/1999` and that year would come back empty. Small workshop volumes in the IJCAI stream (8–35 papers in the years that have one, e.g. 2019, 2024 and 2025) are therefore included.
+
+### OpenAlex
+
+- Works are selected by `primary_location.source.issn` and publication year. Journals with both a print and an electronic ISSN are queried with both (`issn:AAAA-AAAA|BBBB-BBBB`, an OR filter), because OpenAlex may record only one of them.
+- Only works of type `article` and `review` are kept; editorials, errata and front matter are dropped.
+
+### WEIS
+
+- WEIS is in DBLP only up to 2015 and publishes no proceedings, so titles, authors and PDF links are read from each year's program page. Abstracts are not on the page; `enrich` fills them from the PDF.
+- The 2024 and 2025 sites are offline (redirected to econinfosec.org and not in the Wayback Machine), so those years are not available.
 
 ### IACR ePrint
 

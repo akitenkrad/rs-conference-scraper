@@ -15,6 +15,9 @@ pub fn current_year() -> u16 {
 }
 
 /// 会議スクレイパーの共通インターフェース
+// `async_trait` が生成する関数に付く `#[must_use]` が，戻り値の `Pin<Box<dyn Future>>` の
+// `#[must_use]` と重なって `clippy::double_must_use` になる．生成コード由来なのでここで抑える．
+#[allow(clippy::double_must_use)]
 #[async_trait]
 pub trait ConferenceScraper: Send + Sync {
     fn id(&self) -> &str;
@@ -80,6 +83,8 @@ pub fn list_conferences() -> Vec<(&'static str, &'static str, &'static str)> {
         ("acsac", "ACSAC", "Security"),
         ("soups", "SOUPS", "Security"),
         ("weis", "WEIS", "Security"),
+        ("gamesec", "GameSec", "Security"),
+        ("jcybersec", "Journal of Cybersecurity", "Security"),
         // Human-Computer Interaction
         ("chi", "CHI", "HCI"),
         // Web と社会的メディア
@@ -87,6 +92,7 @@ pub fn list_conferences() -> Vec<(&'static str, &'static str, &'static str)> {
         ("icwsm", "ICWSM", "Web"),
         // AI 全般
         ("aaai", "AAAI", "AI"),
+        ("ijcai", "IJCAI", "AI"),
         // ACM
         ("kdd", "KDD", "Data Mining"),
         ("sigcomm", "ACM SIGCOMM", "Networking"),
@@ -101,6 +107,10 @@ pub fn list_conferences() -> Vec<(&'static str, &'static str, &'static str)> {
         ("sng", "Simulation & Gaming", "Simulation"),
         // Sociology
         ("jms", "J. Math. Sociol.", "Sociology"),
+        // Management
+        ("mnsc", "Management Science", "Management"),
+        // Risk
+        ("risa", "Risk Analysis", "Risk"),
         // Japanese journals (CiNii Research)
         ("tjsai", "人工知能学会論文誌", "Japanese"),
         ("ipsj-jnl", "情報処理学会論文誌", "Japanese"),
@@ -130,6 +140,10 @@ pub fn has_arxiv_preprints(conference_id: &str) -> bool {
         | "neurips" | "iclr" | "icml"
         // CV
         | "cvpr" | "iccv"
+        // AI 全般 (IJCAI は ML 寄りの論文が多く arXiv への投稿が一般的)
+        | "ijcai"
+        // GameSec (LNCS．Springer の要約は S2/OpenAlex で欠けやすく，arXiv 版が多い)
+        | "gamesec"
         // Cryptography (ePrint経由でarXiv投稿もある)
         | "crypto" | "eurocrypt" | "asiacrypt" | "eprint"
     )
@@ -296,6 +310,23 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
                 .with_interval(interval)
                 .with_main_proceedings_only(),
         )),
+        // IJCAI (DBLP)．本会議録だけに絞る指定は付けない．IJCAI-99 の本会議録の
+        // レコードが `conf/ijcai/99` で `conf/ijcai/1999` に一致せず，その年が丸ごと 0 件になるため
+        "ijcai" => Ok(Arc::new(
+            crate::scraper::dblp::DblpScraper::new("ijcai", "IJCAI", "ijcai", 1969, current_year())
+                .with_interval(interval),
+        )),
+        // ゲーム理論とセキュリティ (DBLP)．LNCS で出版年が翌年にずれるが，DBLP 型は開催年で引く
+        "gamesec" => Ok(Arc::new(
+            crate::scraper::dblp::DblpScraper::new(
+                "gamesec",
+                "GameSec",
+                "gamesec",
+                2010,
+                current_year(),
+            )
+            .with_interval(interval),
+        )),
         // ACM conferences (DBLP)
         "kdd" => Ok(Arc::new(
             crate::scraper::dblp::DblpScraper::new("kdd", "KDD", "kdd", 1995, current_year())
@@ -343,6 +374,42 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
             )
             .with_interval(interval),
         )),
+        // Management Science (INFORMS, OpenAlex, ISSN 0025-1909 / 1526-5501)
+        "mnsc" => Ok(Arc::new(
+            crate::scraper::openalex::OpenAlexScraper::new(
+                "mnsc",
+                "Management Science",
+                "0025-1909",
+                1954,
+                current_year(),
+            )
+            .with_additional_issns(&["1526-5501"])
+            .with_interval(interval),
+        )),
+        // Risk Analysis (Wiley, OpenAlex, ISSN 0272-4332 / 1539-6924)
+        "risa" => Ok(Arc::new(
+            crate::scraper::openalex::OpenAlexScraper::new(
+                "risa",
+                "Risk Analysis",
+                "0272-4332",
+                1981,
+                current_year(),
+            )
+            .with_additional_issns(&["1539-6924"])
+            .with_interval(interval),
+        )),
+        // Journal of Cybersecurity (OUP, OpenAlex, ISSN 2057-2085 / 2057-2093)
+        "jcybersec" => Ok(Arc::new(
+            crate::scraper::openalex::OpenAlexScraper::new(
+                "jcybersec",
+                "Journal of Cybersecurity",
+                "2057-2085",
+                2015,
+                current_year(),
+            )
+            .with_additional_issns(&["2057-2093"])
+            .with_interval(interval),
+        )),
         // CiNii Research API (和文ジャーナル)．appid は環境変数 `CINII_APPID` 必須．
         "tjsai" | "ipsj-jnl" | "ieice-d" | "jasag-sng" => {
             let appid = std::env::var("CINII_APPID")
@@ -383,5 +450,87 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
             "Unknown conference: '{}'. Use 'list-conferences' to see available conferences.",
             id
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+    use std::time::Duration;
+
+    /// 2026-11 に足した取得元 (ID, 表示名, 分野)
+    const ADDED_2026_11: [(&str, &str, &str); 5] = [
+        ("mnsc", "Management Science", "Management"),
+        ("risa", "Risk Analysis", "Risk"),
+        ("jcybersec", "Journal of Cybersecurity", "Security"),
+        ("gamesec", "GameSec", "Security"),
+        ("ijcai", "IJCAI", "AI"),
+    ];
+
+    #[test]
+    fn conference_ids_are_unique() {
+        let ids: Vec<&str> = list_conferences().into_iter().map(|(id, _, _)| id).collect();
+        let unique: HashSet<&str> = ids.iter().copied().collect();
+        assert_eq!(ids.len(), unique.len(), "duplicate id in {:?}", ids);
+    }
+
+    #[test]
+    fn added_venues_are_listed_with_name_and_field() {
+        let all = list_conferences();
+        for expected in ADDED_2026_11 {
+            assert!(all.contains(&expected), "missing {:?}", expected);
+        }
+    }
+
+    #[test]
+    fn added_venues_build_scrapers_with_matching_id_and_backend() {
+        for (id, name, _) in ADDED_2026_11 {
+            let s = get_scraper(id, Duration::from_millis(0)).unwrap();
+            assert_eq!(s.id(), id);
+            assert_eq!(s.name(), name);
+            let backend = match id {
+                "gamesec" | "ijcai" => "dblp",
+                _ => "openalex",
+            };
+            assert_eq!(s.backend_id(), backend, "{}", id);
+        }
+    }
+
+    #[tokio::test]
+    async fn added_venues_start_at_their_first_year() {
+        let client = reqwest::Client::new();
+        for (id, first) in [
+            ("mnsc", 1954),
+            ("risa", 1981),
+            ("jcybersec", 2015),
+            ("gamesec", 2010),
+            ("ijcai", 1969),
+        ] {
+            let s = get_scraper(id, Duration::from_millis(0)).unwrap();
+            let years = s.fetch_years(&client).await.unwrap();
+            assert_eq!(years.first().copied(), Some(first), "{}", id);
+            assert_eq!(years.last().copied(), Some(current_year()), "{}", id);
+        }
+    }
+
+    /// CiNii の誌 (環境変数 `CINII_APPID` が要る) を除き，一覧の ID はすべてスクレイパーを作れる
+    #[test]
+    fn every_listed_id_except_cinii_builds_a_scraper() {
+        for (id, _, _) in list_conferences() {
+            if matches!(id, "tjsai" | "ipsj-jnl" | "ieice-d" | "jasag-sng") {
+                continue;
+            }
+            assert!(get_scraper(id, Duration::from_millis(0)).is_ok(), "{}", id);
+        }
+    }
+
+    #[test]
+    fn arxiv_tier_covers_ijcai_and_gamesec_but_not_journals() {
+        assert!(has_arxiv_preprints("ijcai"));
+        assert!(has_arxiv_preprints("gamesec"));
+        assert!(!has_arxiv_preprints("mnsc"));
+        assert!(!has_arxiv_preprints("risa"));
+        assert!(!has_arxiv_preprints("jcybersec"));
     }
 }

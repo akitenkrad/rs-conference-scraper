@@ -35,6 +35,10 @@
 | | `dimva` | DIMVA | 2004– |
 | | `acsac` | ACSAC | 1985– |
 | | `cns` | IEEE CNS | 2013– |
+| | `soups` | SOUPS | 2005– |
+| | `weis` | WEIS | 2020–2023，2026 |
+| | `gamesec` | GameSec | 2010– |
+| | `jcybersec` | Journal of Cybersecurity | 2015– |
 | **Cryptography** | `crypto` | CRYPTO | 1981– |
 | | `eurocrypt` | EUROCRYPT | 1985– |
 | | `asiacrypt` | ASIACRYPT | 1991– |
@@ -45,11 +49,18 @@
 | **Data Mining** | `kdd` | KDD | 1995– |
 | | `icdm` | IEEE ICDM | 2001– |
 | **Multi-Agent** | `aamas` | AAMAS | 2013– |
+| **AI** | `aaai` | AAAI | 1980– |
+| | `ijcai` | IJCAI | 1969–（2015 年までは隔年） |
+| **HCI** | `chi` | CHI | 1982– |
+| **Web** | `www` | The Web Conference (WWW) | 1994– |
+| | `icwsm` | ICWSM | 2007– |
 | **Simulation** | `jasss` | JASSS | 1998– |
 | | `wsc` | WSC | 1968– |
 | | `sng` | Simulation & Gaming（SAGE） | 1976– |
 | | `jasag-sng` | シミュレーション&ゲーミング（JASAG） | 1991– |
 | **Sociology** | `jms` | J. Math. Sociol. | 1971– |
+| **Management** | `mnsc` | Management Science | 1954– |
+| **Risk** | `risa` | Risk Analysis | 1981– |
 | **Japanese** | `tjsai` | 人工知能学会論文誌 | 1986– |
 | | `ipsj-jnl` | 情報処理学会論文誌 | 1960– |
 | | `ieice-d` | 電子情報通信学会論文誌D | 1985– |
@@ -68,11 +79,13 @@
 | USENIX Security | usenix.org | HTML の取得（10 秒間隔） | あり |
 | NDSS | ndss-symposium.org | HTML の取得（2 段階） | あり |
 | AAMAS | ifaamas.org | HTML の取得 | なし |
-| IEEE S&P，CCS，DSN，RAID，ESORICS，DIMVA，ACSAC，CNS，INFOCOM，SIGCOMM，IMC，KDD，ICDM，WSC | DBLP の SPARQL エンドポイント（sparql.dblp.org）．検索 API と XML を予備にする | SPARQL（JSON） | なし |
+| IEEE S&P，CCS，DSN，RAID，ESORICS，DIMVA，ACSAC，CNS，SOUPS，GameSec，IJCAI，INFOCOM，SIGCOMM，IMC，KDD，ICDM，WSC | DBLP の SPARQL エンドポイント（sparql.dblp.org）．検索 API と XML を予備にする | SPARQL（JSON） | なし |
+| CHI，WWW，ICWSM，AAAI | DBLP の SPARQL エンドポイント．本会議録だけに絞る（予備の取得元は使わない） | SPARQL（JSON） | なし |
+| WEIS | 各年の公式サイト（`weis<年>.econinfosec.org`）のプログラムの頁 | HTML の取得 | なし（`enrich` 用に PDF の URL を入れる） |
 | CRYPTO，EUROCRYPT，ASIACRYPT | DBLP の SPARQL エンドポイント．アブストラクトは ePrint の OAI-PMH とタイトルで照合 | SPARQL ＋ OAI-PMH | 一部 |
 | IACR ePrint | eprint.iacr.org の OAI-PMH（メタデータは CC0） | OAI-PMH の一括取得 | あり |
 | JASSS | jasss.org | HTML の取得 | あり |
-| J. Math. Sociol.，Simulation & Gaming | OpenAlex API（api.openalex.org） | JSON API（ISSN で絞り込み） | 一部 |
+| J. Math. Sociol.，Simulation & Gaming，Management Science，Risk Analysis，Journal of Cybersecurity | OpenAlex API（api.openalex.org） | JSON API（ISSN で絞り込み） | 一部 |
 | 人工知能学会論文誌，情報処理学会論文誌，電子情報通信学会論文誌D，シミュレーション&ゲーミング | CiNii Research API（cir.nii.ac.jp） | JSON-LD API（ISSN で絞り込み．`CINII_APPID` が必要） | 一部（ライセンスによる） |
 
 アブストラクトが «なし» や «一部» の学会は，[`enrich`](cli.ja.md#enrich) で補えます．
@@ -88,6 +101,22 @@
     - これらは HTML 向けのサービスなので，ボットの確認画面を返すことがあります．その場合，同期はその年を取り残しとして報告します．
 - **著者名**：DBLP の同名識別子が付いたまま入ります（例：`Ting Chen 0002`）．
 - **同じタイトルの扱い**：論文の ID はタイトルから作ります．そのため，同じタイトルの記録が DBLP に 2 つあると，1 件にまとまります．
+- **本会議録だけに絞る学会**：CHI，WWW，ICWSM，AAAI は，会議録の記録 `conf/<key>/<年>` に収録された論文だけを残します．CHI の Extended Abstracts や WWW の Companion などの併催の巻は除きます．
+    - 検索 API と XML ではこの絞り込みができないので，これらの学会では予備の取得元を使いません．
+- **IJCAI は絞り込まない**：IJCAI-99 の本会議録の記録が `conf/ijcai/1999` ではなく `conf/ijcai/99` なので，絞り込むとその年が空になります．
+    - そのため，IJCAI の stream に載る小さなワークショップの巻（ある年で 8〜35 件．2019・2024・2025 年など）も含まれます．
+
+### OpenAlex
+
+- **選び方**：`primary_location.source.issn` と出版年で論文を選びます．
+    - 印刷版と電子版の ISSN を両方持つ誌は，両方で引きます（`issn:AAAA-AAAA|BBBB-BBBB` は OR の絞り込み）．OpenAlex には片方しか記録されていないことがあるためです．
+- **対象**：種類が `article` と `review` のものだけを残します．社説・正誤表・前付けは除きます．
+
+### WEIS
+
+- **取得方法**：WEIS は DBLP に 2015 年までしか無く，予稿集も出さないので，各年の公式サイトのプログラムの頁から題名・著者・PDF のリンクを取ります．
+    - アブストラクトは頁に無いので，`enrich` が PDF から補います．
+- **取れない年**：2024・2025 年のサイトは閉じていて（econinfosec.org に転送され，Wayback Machine にも無い），取れません．
 
 ### IACR ePrint
 

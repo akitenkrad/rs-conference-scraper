@@ -101,6 +101,8 @@ pub fn parse_site_abstract(html: &str) -> Option<String> {
 }
 
 /// 一覧 JSON を論文にする．同じ題名 (口頭発表とポスターの重複) は 1 件にまとめる．
+/// 本体は `parse_entries` を使うので，テストからだけ呼ばれる．
+#[cfg(test)]
 pub fn parse_papers(body: &str, host: &str, conf_id: &str, year: u16) -> Result<Vec<Paper>> {
     Ok(parse_entries(body, host, conf_id, year)?
         .into_iter()
