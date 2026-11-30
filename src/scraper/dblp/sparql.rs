@@ -47,10 +47,6 @@ SELECT ?paper ?title ?doc ?ord ?name WHERE {{
 /// 本会議録が分冊になっている年がある．`conf/{key}/{year}` だけに一致させるとその年が 0 件になる．
 const SPLIT_VOLUME_SUFFIXES: [&str; 5] = ["", "-1", "-2", "-3", "-4"];
 
-/// PACMSE 誌（Proceedings of the ACM on Software Engineering）の stream．
-/// FSE は 2024 年から，ISSTA は 2025 年からこの誌に載る．
-const PACMSE_STREAM: &str = "https://dblp.org/streams/journals/pacmse";
-
 /// 本会議録だけに絞るときの条件
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MainProceedingsFilter {
@@ -58,8 +54,9 @@ pub(crate) struct MainProceedingsFilter {
     pub proceedings_keys: Vec<String>,
     /// 分冊のサフィックスに加えて本会議録とみなす巻のサフィックス（例: ICSE の `seis`）
     pub extra_volume_suffixes: Vec<String>,
-    /// 会議の stream に属する PACMSE 誌の論文（`dblp:Article`）も含める
-    pub pacmse_articles: bool,
+    /// 会議の stream に属する論文誌の論文（`dblp:Article`）も含める．
+    /// 値は論文誌の stream のキー（`journals/{key}` の `{key}`．例: FSE・ISSTA の `pacmse`，CSCW の `pacmhci`）
+    pub journal_articles: Vec<String>,
 }
 
 #[cfg(test)]
@@ -87,6 +84,9 @@ pub(crate) fn build_main_proceedings_query_with(
     for suffix in &filter.extra_volume_suffixes {
         validate_key("volume suffix", suffix)?;
     }
+    for journal in &filter.journal_articles {
+        validate_key("journal key", journal)?;
+    }
 
     let mut volumes = Vec::new();
     for key in keys {
@@ -103,10 +103,30 @@ pub(crate) fn build_main_proceedings_query_with(
     }
 
     let stream = format!("<https://dblp.org/streams/conf/{dblp_key}>");
-    let pattern = if filter.pacmse_articles {
+    let pattern = if !filter.journal_articles.is_empty() {
         let values = volumes
             .iter()
             .map(|v| format!("      {v}\n"))
+            .collect::<String>();
+        // 論文誌ごとに Article の分岐を 1 つ足す（同じキーは 1 度だけ）
+        let mut journals: Vec<&str> = Vec::new();
+        for journal in &filter.journal_articles {
+            if !journals.contains(&journal.as_str()) {
+                journals.push(journal);
+            }
+        }
+        let articles = journals
+            .iter()
+            .map(|journal| {
+                format!(
+                    r#"  UNION
+  {{
+    ?paper a dblp:Article ;
+           dblp:publishedInStream <https://dblp.org/streams/journals/{journal}> .
+  }}
+"#
+                )
+            })
             .collect::<String>();
         format!(
             r#"  ?paper dblp:publishedInStream {stream} ;
@@ -117,12 +137,7 @@ pub(crate) fn build_main_proceedings_query_with(
     ?paper a dblp:Inproceedings ;
            dblp:publishedAsPartOf ?vol .
   }}
-  UNION
-  {{
-    ?paper a dblp:Article ;
-           dblp:publishedInStream <{PACMSE_STREAM}> .
-  }}
-"#
+{articles}"#
         )
     } else {
         let values = volumes
@@ -452,7 +467,7 @@ mod tests {
     #[test]
     fn main_proceedings_query_with_pacmse_unions_articles() {
         let filter = MainProceedingsFilter {
-            pacmse_articles: true,
+            journal_articles: vec!["pacmse".to_string()],
             ..Default::default()
         };
         let q = build_main_proceedings_query_with("sigsoft", 2025, &filter).unwrap();
@@ -731,5 +746,153 @@ SELECT ?paper ?title ?doc ?ord ?name WHERE {
         assert_eq!(papers.len(), 1);
         assert_eq!(papers[0].title, "Paper F");
         assert_eq!(papers[0].authors, vec!["Frank"]);
+    }
+
+    /// FSE 2025 のクエリ（b0bd8c0 の `pacmse_articles: true` で組んだもの）
+    const FSE_2025_QUERY: &str = r#"PREFIX dblp: <https://dblp.org/rdf/schema#>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+SELECT ?paper ?title ?doc ?ord ?name WHERE {
+  ?paper dblp:publishedInStream <https://dblp.org/streams/conf/sigsoft> ;
+         dblp:title ?title .
+  {
+    VALUES ?vol {
+      <https://dblp.org/rec/conf/sigsoft/2025>
+      <https://dblp.org/rec/conf/sigsoft/2025-1>
+      <https://dblp.org/rec/conf/sigsoft/2025-2>
+      <https://dblp.org/rec/conf/sigsoft/2025-3>
+      <https://dblp.org/rec/conf/sigsoft/2025-4>
+      <https://dblp.org/rec/conf/esec/2025>
+      <https://dblp.org/rec/conf/esec/2025-1>
+      <https://dblp.org/rec/conf/esec/2025-2>
+      <https://dblp.org/rec/conf/esec/2025-3>
+      <https://dblp.org/rec/conf/esec/2025-4>
+    }
+    ?paper a dblp:Inproceedings ;
+           dblp:publishedAsPartOf ?vol .
+  }
+  UNION
+  {
+    ?paper a dblp:Article ;
+           dblp:publishedInStream <https://dblp.org/streams/journals/pacmse> .
+  }
+  { ?paper dblp:yearOfEvent "2025"^^xsd:gYear }
+  UNION
+  { ?paper dblp:yearOfPublication "2025"^^xsd:gYear .
+     FILTER NOT EXISTS { ?paper dblp:yearOfEvent ?event } }
+  OPTIONAL { ?paper dblp:primaryDocumentPage ?doc }
+  OPTIONAL { ?paper dblp:hasSignature ?sig .
+             ?sig dblp:signatureOrdinal ?ord ;
+                  dblp:signatureDblpName ?name . }
+}"#;
+
+    #[test]
+    fn fse_query_is_unchanged_by_journal_generalisation() {
+        // 論文誌を一般化しても，FSE (sigsoft + esec + PACMSE) のクエリは 1 字も変わらない
+        let filter = MainProceedingsFilter {
+            proceedings_keys: vec!["sigsoft".to_string(), "esec".to_string()],
+            journal_articles: vec!["pacmse".to_string()],
+            ..Default::default()
+        };
+        let q = build_main_proceedings_query_with("sigsoft", 2025, &filter).unwrap();
+        assert_eq!(q, FSE_2025_QUERY);
+        // ISSTA (issta + PACMSE) も，FSE のクエリのキーを置き換えたものと一致する
+        let filter = MainProceedingsFilter {
+            journal_articles: vec!["pacmse".to_string()],
+            ..Default::default()
+        };
+        let q = build_main_proceedings_query_with("issta", 2025, &filter).unwrap();
+        let expected = FSE_2025_QUERY
+            .lines()
+            .filter(|l| !l.contains("conf/esec/"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace("conf/sigsoft", "conf/issta");
+        assert_eq!(q, expected);
+    }
+
+    fn cscw_filter() -> MainProceedingsFilter {
+        MainProceedingsFilter {
+            journal_articles: vec!["pacmhci".to_string()],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn cscw_2020_query_unions_pacmhci_articles() {
+        let q = build_main_proceedings_query_with("cscw", 2020, &cscw_filter()).unwrap();
+        // 論文誌の分岐も会議の stream (conf/cscw) を共有するので，PACM HCI の別会議の号は入らない
+        assert!(
+            q.contains("?paper dblp:publishedInStream <https://dblp.org/streams/conf/cscw> ;"),
+            "{}",
+            q
+        );
+        let article = q
+            .split("UNION")
+            .find(|part| part.contains("dblp:Article"))
+            .expect("no Article branch");
+        assert!(
+            article.contains("dblp:publishedInStream <https://dblp.org/streams/journals/pacmhci>"),
+            "{}",
+            q
+        );
+        assert!(!article.contains("publishedAsPartOf"), "{}", q);
+        assert!(!q.contains("journals/pacmse"), "{}", q);
+        // 年は出版年でも引く (PACM HCI の論文には開催年が無い)
+        assert!(
+            q.contains(r#"dblp:yearOfPublication "2020"^^xsd:gYear"#),
+            "{}",
+            q
+        );
+        // companion (`2020c`) は本会議録の巻に入れない
+        assert_eq!(volumes(&q).len(), 5, "{}", q);
+        assert!(!q.contains("2020c>"), "{}", q);
+    }
+
+    #[test]
+    fn cscw_2015_query_still_lists_main_proceedings_volume() {
+        let q = build_main_proceedings_query_with("cscw", 2015, &cscw_filter()).unwrap();
+        assert_eq!(volumes(&q)[0], "<https://dblp.org/rec/conf/cscw/2015>", "{}", q);
+        assert!(
+            q.contains("?paper a dblp:Inproceedings ;\n           dblp:publishedAsPartOf ?vol ."),
+            "{}",
+            q
+        );
+        assert!(!q.contains("2015c>"), "{}", q);
+    }
+
+    #[test]
+    fn several_journals_each_get_an_article_branch() {
+        let filter = MainProceedingsFilter {
+            journal_articles: vec![
+                "pacmse".to_string(),
+                "pacmhci".to_string(),
+                "pacmse".to_string(),
+            ],
+            ..Default::default()
+        };
+        let q = build_main_proceedings_query_with("cscw", 2020, &filter).unwrap();
+        assert_eq!(q.matches("dblp:Article").count(), 2, "{}", q);
+        assert_eq!(q.matches("journals/pacmse>").count(), 1, "{}", q);
+        assert_eq!(q.matches("journals/pacmhci>").count(), 1, "{}", q);
+    }
+
+    #[test]
+    fn main_proceedings_query_rejects_unsafe_journal_keys() {
+        for bad in ["", "pacmhci> } #", "a b", "pacm\"", "../x"] {
+            let filter = MainProceedingsFilter {
+                journal_articles: vec![bad.to_string()],
+                ..Default::default()
+            };
+            assert!(
+                build_main_proceedings_query_with("cscw", 2020, &filter).is_err(),
+                "accepted journal key {:?}",
+                bad
+            );
+        }
+        let ok = MainProceedingsFilter {
+            journal_articles: vec!["pacm_hci-2".to_string()],
+            ..Default::default()
+        };
+        assert!(build_main_proceedings_query_with("cscw", 2020, &ok).is_ok());
     }
 }

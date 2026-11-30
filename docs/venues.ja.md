@@ -52,6 +52,7 @@
 | **AI** | `aaai` | AAAI | 1980– |
 | | `ijcai` | IJCAI | 1969–（2015 年までは隔年） |
 | **HCI** | `chi` | CHI | 1982– |
+| | `cscw` | CSCW | 1986– |
 | **Software Engineering** | `icse` | ICSE | 1976– |
 | | `fse` | ESEC/FSE (FSE) | 1993– |
 | | `ase` | ASE | 1991– |
@@ -60,6 +61,9 @@
 | | `icsme` | ICSME (ICSM) | 1988– |
 | | `saner` | SANER | 2015– |
 | | `esem` | ESEM | 2007– |
+| | `tse` | IEEE TSE | 1975– |
+| | `tosem` | ACM TOSEM | 1992– |
+| | `emse` | Empirical Software Engineering (EMSE) | 1996– |
 | **Web** | `www` | The Web Conference (WWW) | 1994– |
 | | `icwsm` | ICWSM | 2007– |
 | **Simulation** | `jasss` | JASSS | 1998– |
@@ -88,12 +92,12 @@
 | NDSS | ndss-symposium.org | HTML の取得（2 段階） | あり |
 | AAMAS | ifaamas.org | HTML の取得 | なし |
 | IEEE S&P，CCS，DSN，RAID，ESORICS，DIMVA，ACSAC，CNS，SOUPS，GameSec，IJCAI，INFOCOM，SIGCOMM，IMC，KDD，ICDM，WSC | DBLP の SPARQL エンドポイント（sparql.dblp.org）．検索 API と XML を予備にする | SPARQL（JSON） | なし |
-| CHI，WWW，ICWSM，AAAI，ICSE，FSE，ASE，ISSTA，MSR，ICSME，SANER，ESEM | DBLP の SPARQL エンドポイント．本会議録だけに絞る（予備の取得元は使わない） | SPARQL（JSON） | なし |
+| CHI，CSCW，WWW，ICWSM，AAAI，ICSE，FSE，ASE，ISSTA，MSR，ICSME，SANER，ESEM | DBLP の SPARQL エンドポイント．本会議録だけに絞る（予備の取得元は使わない） | SPARQL（JSON） | なし |
 | WEIS | 各年の公式サイト（`weis<年>.econinfosec.org`）のプログラムの頁 | HTML の取得 | なし（`enrich` 用に PDF の URL を入れる） |
 | CRYPTO，EUROCRYPT，ASIACRYPT | DBLP の SPARQL エンドポイント．アブストラクトは ePrint の OAI-PMH とタイトルで照合 | SPARQL ＋ OAI-PMH | 一部 |
 | IACR ePrint | eprint.iacr.org の OAI-PMH（メタデータは CC0） | OAI-PMH の一括取得 | あり |
 | JASSS | jasss.org | HTML の取得 | あり |
-| J. Math. Sociol.，Simulation & Gaming，Management Science，Risk Analysis，Journal of Cybersecurity | OpenAlex API（api.openalex.org） | JSON API（ISSN で絞り込み） | 一部 |
+| J. Math. Sociol.，Simulation & Gaming，Management Science，Risk Analysis，Journal of Cybersecurity，IEEE TSE，ACM TOSEM，EMSE | OpenAlex API（api.openalex.org） | JSON API（ISSN で絞り込み） | 一部 |
 | 人工知能学会論文誌，情報処理学会論文誌，電子情報通信学会論文誌D，シミュレーション&ゲーミング | CiNii Research API（cir.nii.ac.jp） | JSON-LD API（ISSN で絞り込み．`CINII_APPID` が必要） | 一部（ライセンスによる） |
 
 アブストラクトが «なし» や «一部» の学会は，[`enrich`](cli.ja.md#enrich) で補えます．
@@ -104,17 +108,18 @@
 
 - **年の決め方**：DBLP の stream（`https://dblp.org/streams/conf/<key>`）と **開催年**（`dblp:yearOfEvent`）で論文を選びます．開催年の無い記録に限り，出版年で選びます．
     - Springer の LNCS の会議録は，開催の翌年に出ることがよくあります（ESORICS 2025 は 2026 年刊）．開催年で引けば，各回が自分の年に収まります．
-- **対象**：会議とワークショップの論文（`dblp:Inproceedings`）だけを対象にします（FSE と ISSTA の PACMSE の論文は例外．後述）．同じ会議録の stream に載るワークショップの論文も，その学会に含めます．
+- **対象**：会議とワークショップの論文（`dblp:Inproceedings`）だけを対象にします（FSE・ISSTA・CSCW の論文誌の論文は例外．後述）．同じ会議録の stream に載るワークショップの論文も，その学会に含めます．
 - **予備の取得元**：SPARQL エンドポイントで失敗したら，DBLP の検索 API，続いて XML の会議録を試します．
     - これらは HTML 向けのサービスなので，ボットの確認画面を返すことがあります．その場合，同期はその年を取り残しとして報告します．
 - **著者名**：DBLP の同名識別子が付いたまま入ります（例：`Ting Chen 0002`）．
 - **同じタイトルの扱い**：論文の ID はタイトルから作ります．そのため，同じタイトルの記録が DBLP に 2 つあると，1 件にまとまります．
-- **本会議録だけに絞る学会**：CHI，WWW，ICWSM，AAAI は，会議録の記録 `conf/<key>/<年>` に収録された論文だけを残します．CHI の Extended Abstracts や WWW の Companion などの併催の巻は除きます．
+- **本会議録だけに絞る学会**：CHI，CSCW，WWW，ICWSM，AAAI は，会議録の記録 `conf/<key>/<年>` に収録された論文だけを残します．CHI の Extended Abstracts や WWW の Companion などの併催の巻は除きます．
     - 検索 API と XML ではこの絞り込みができないので，これらの学会では予備の取得元を使いません．
 - **分冊の本会議録**：本会議録が番号付きの巻（`conf/<key>/<年>-1`，`-2`，…）に分かれている年（ICSE 2015，AAAI 1986 など）も，本会議録として扱います．
 - **ソフトウェア工学の会議の追加規則**：ICSE は Software Engineering in Society トラック（`conf/icse/<年>seis`，2017 年〜）も含めます．companion・NIER・ワークショップの巻は含めません．
     - SANER の stream は `conf/saner` ですが，2015〜2024 年の会議録の記録は `conf/wcre/<年>` にあるので，両方のキーを受け付けます．FSE も，1997・1999 年の ESEC との合同開催の会議録が `conf/esec/<年>` にあるので，そのキーを受け付けます．
 - **PACMSE に載る会議**：FSE（2024 年から）と ISSTA（2025 年から）は PACMSE 誌に載ります．これらは論文誌の論文（`dblp:Article`）で，`journals/pacmse` と会議の stream の両方を持ちます．会議録の巻の条件を課さずに含め，開催年が無いので出版年で選びます．`conf/sigsoft/2024c` などの companion の巻は含めません．
+- **CSCW は 2017 年から PACM HCI 誌**：2017 年からの論文は PACM HCI 誌（`journals/pacmhci`）に載るので，`conf/cscw` の stream も持つ論文誌の論文として取り，**出版年**で選びます（CHI PLAY・GROUP など同誌に載る別の会議の号は入りません）．2016 年までは本会議録 `conf/cscw/<年>` を使い，companion の巻（`conf/cscw/<年>c`）は含めません．
 - **IJCAI は絞り込まない**：IJCAI-99 の本会議録の記録が `conf/ijcai/1999` ではなく `conf/ijcai/99` なので，絞り込むとその年が空になります．
     - そのため，IJCAI の stream に載る小さなワークショップの巻（ある年で 8〜35 件．2019・2024・2025 年など）も含まれます．
 

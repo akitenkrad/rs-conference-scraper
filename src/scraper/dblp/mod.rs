@@ -91,12 +91,23 @@ impl DblpScraper {
         self
     }
 
+    /// 会議の stream に属する論文誌 `journals/{journal}` の論文（`dblp:Article`）も含める．
+    /// 論文誌の stream と会議の stream の両方を持つ論文だけが入るので，同じ誌に載る別の会議の号は入らない．
+    /// 年は出版年で引く（論文誌の論文には開催年が無い）．
+    /// `with_main_proceedings_only()` のときだけ効く．キーの検証はクエリを組むときに行う．
+    pub fn with_journal_articles(mut self, journal: &str) -> Self {
+        let journal = journal.to_string();
+        if !self.main_proceedings_filter.journal_articles.contains(&journal) {
+            self.main_proceedings_filter.journal_articles.push(journal);
+        }
+        self
+    }
+
     /// 会議の stream に属する PACMSE 誌の論文（`dblp:Article`）も含める．
     /// FSE は 2024 年から，ISSTA は 2025 年から会議録ではなく PACMSE に載る．
     /// `with_main_proceedings_only()` のときだけ効く．
-    pub fn with_pacmse_articles(mut self) -> Self {
-        self.main_proceedings_filter.pacmse_articles = true;
-        self
+    pub fn with_pacmse_articles(self) -> Self {
+        self.with_journal_articles("pacmse")
     }
 
     /// アブストラクトの無い論文に，タイトルが一致する ePrint 論文のアブストラクトを付ける．
@@ -311,7 +322,7 @@ mod tests {
         let default = DblpScraper::new("icse", "ICSE", "icse", 1976, 2026);
         assert!(default.main_proceedings_filter.proceedings_keys.is_empty());
         assert!(default.main_proceedings_filter.extra_volume_suffixes.is_empty());
-        assert!(!default.main_proceedings_filter.pacmse_articles);
+        assert!(default.main_proceedings_filter.journal_articles.is_empty());
 
         let s = default
             .with_main_proceedings_only()
@@ -320,7 +331,34 @@ mod tests {
             .with_pacmse_articles();
         assert_eq!(s.main_proceedings_filter.proceedings_keys, vec!["saner", "wcre"]);
         assert_eq!(s.main_proceedings_filter.extra_volume_suffixes, vec!["seis"]);
-        assert!(s.main_proceedings_filter.pacmse_articles);
+        assert_eq!(s.main_proceedings_filter.journal_articles, vec!["pacmse"]);
+    }
+
+    #[test]
+    fn journal_articles_builder_accumulates_distinct_keys() {
+        let s = DblpScraper::new("cscw", "CSCW", "cscw", 1986, 2026)
+            .with_main_proceedings_only()
+            .with_journal_articles("pacmhci")
+            .with_journal_articles("pacmhci");
+        assert_eq!(s.main_proceedings_filter.journal_articles, vec!["pacmhci"]);
+        let s = s.with_pacmse_articles();
+        assert_eq!(
+            s.main_proceedings_filter.journal_articles,
+            vec!["pacmhci", "pacmse"]
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_journal_key_fails_the_year() {
+        // 不正なキーはクエリを組む段階で弾かれ，通信しない
+        let scraper = DblpScraper::new("cscw", "CSCW", "cscw", 1986, 2026)
+            .with_interval(Duration::ZERO)
+            .with_main_proceedings_only()
+            .with_journal_articles("pacmhci> } #")
+            .with_sparql_endpoint("http://127.0.0.1:9/sparql");
+        let client = reqwest::Client::new();
+        let err = scraper.fetch_paper_list(&client, 2020).await.unwrap_err();
+        assert!(format!("{:#}", err).contains("invalid DBLP journal key"), "{:#}", err);
     }
 
     #[tokio::test]

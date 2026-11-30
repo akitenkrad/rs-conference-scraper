@@ -52,6 +52,7 @@
 | **AI** | `aaai` | AAAI | 1980– |
 | | `ijcai` | IJCAI | 1969– (biennial until 2015) |
 | **HCI** | `chi` | CHI | 1982– |
+| | `cscw` | CSCW | 1986– |
 | **Software Engineering** | `icse` | ICSE | 1976– |
 | | `fse` | ESEC/FSE (FSE) | 1993– |
 | | `ase` | ASE | 1991– |
@@ -60,6 +61,9 @@
 | | `icsme` | ICSME (ICSM) | 1988– |
 | | `saner` | SANER | 2015– |
 | | `esem` | ESEM | 2007– |
+| | `tse` | IEEE TSE | 1975– |
+| | `tosem` | ACM TOSEM | 1992– |
+| | `emse` | Empirical Software Engineering (EMSE) | 1996– |
 | **Web** | `www` | The Web Conference (WWW) | 1994– |
 | | `icwsm` | ICWSM | 2007– |
 | **Simulation** | `jasss` | JASSS | 1998– |
@@ -88,12 +92,12 @@ Years run up to the current year. Asking for an edition that has not been publis
 | NDSS | ndss-symposium.org | HTML scrape (2-pass) | Yes |
 | AAMAS | ifaamas.org | HTML scrape | No |
 | IEEE S&P, CCS, DSN, RAID, ESORICS, DIMVA, ACSAC, CNS, SOUPS, GameSec, IJCAI, INFOCOM, SIGCOMM, IMC, KDD, ICDM, WSC | DBLP SPARQL endpoint (sparql.dblp.org); Search API and XML as fallbacks | SPARQL (JSON results) | No |
-| CHI, WWW, ICWSM, AAAI, ICSE, FSE, ASE, ISSTA, MSR, ICSME, SANER, ESEM | DBLP SPARQL endpoint, main proceedings only (no fallback) | SPARQL (JSON results) | No |
+| CHI, CSCW, WWW, ICWSM, AAAI, ICSE, FSE, ASE, ISSTA, MSR, ICSME, SANER, ESEM | DBLP SPARQL endpoint, main proceedings only (no fallback) | SPARQL (JSON results) | No |
 | WEIS | Program page of each year's site (`weis<year>.econinfosec.org`) | HTML scrape | No (PDF URLs for `enrich`) |
 | CRYPTO, EUROCRYPT, ASIACRYPT | DBLP SPARQL endpoint; abstracts from the ePrint OAI-PMH feed, matched by title | SPARQL + OAI-PMH | Partial |
 | IACR ePrint | eprint.iacr.org OAI-PMH (CC0 metadata) | OAI-PMH bulk harvest | Yes |
 | JASSS | jasss.org | HTML scrape | Yes |
-| J. Math. Sociol., Simulation & Gaming, Management Science, Risk Analysis, Journal of Cybersecurity | OpenAlex API (api.openalex.org) | JSON API (ISSN filter) | Partial |
+| J. Math. Sociol., Simulation & Gaming, Management Science, Risk Analysis, Journal of Cybersecurity, IEEE TSE, ACM TOSEM, EMSE | OpenAlex API (api.openalex.org) | JSON API (ISSN filter) | Partial |
 | TJSAI, IPSJ-JNL, IEICE-D, JASAG SG | CiNii Research API (cir.nii.ac.jp) | JSON-LD API (ISSN filter, requires `CINII_APPID`) | Partial (license-gated) |
 
 Venues marked **No** or **Partial** can be completed with [`enrich`](cli.md#enrich).
@@ -103,14 +107,15 @@ Venues marked **No** or **Partial** can be completed with [`enrich`](cli.md#enri
 ### DBLP
 
 - Papers are selected by DBLP stream (`https://dblp.org/streams/conf/<key>`) and **event year** (`dblp:yearOfEvent`), falling back to the publication year only for records without an event year. Springer LNCS proceedings often appear the year after the conference (ESORICS 2025 was published in 2026); keying by event year keeps each edition under its own year.
-- Only conference and workshop papers (`dblp:Inproceedings`) are included, except for the PACMSE articles of FSE and ISSTA (below). Workshop papers published in the same proceedings stream are part of the venue.
+- Only conference and workshop papers (`dblp:Inproceedings`) are included, except for the journal articles of FSE, ISSTA and CSCW (below). Workshop papers published in the same proceedings stream are part of the venue.
 - If the SPARQL endpoint fails, the DBLP Search API and then the XML proceedings export are tried. These HTML-facing services may answer with a bot-challenge page; the sync then reports the year as incomplete.
 - Author names keep DBLP's disambiguation suffix (e.g. `Ting Chen 0002`).
 - Two DBLP records with the same title collapse into one paper, because paper IDs are derived from titles.
-- CHI, WWW, ICWSM and AAAI are restricted to the main proceedings: only papers that are part of the proceedings record `conf/<key>/<year>` are kept, which drops companion volumes such as CHI Extended Abstracts or the WWW Companion. The Search API and XML fallbacks cannot apply this restriction, so they are not used for these venues.
+- CHI, CSCW, WWW, ICWSM and AAAI are restricted to the main proceedings: only papers that are part of the proceedings record `conf/<key>/<year>` are kept, which drops companion volumes such as CHI Extended Abstracts or the WWW Companion. The Search API and XML fallbacks cannot apply this restriction, so they are not used for these venues.
 - Main proceedings split into numbered volumes (`conf/<key>/<year>-1`, `-2`, …, e.g. ICSE 2015 and AAAI 1986) count as the main proceedings.
 - The software engineering venues need a few extra rules. ICSE also keeps the Software Engineering in Society track (`conf/icse/<year>seis`, 2017–), but not the companion, NIER or workshop volumes. SANER's stream is `conf/saner`, but its 2015–2024 proceedings records are `conf/wcre/<year>`, so both keys are accepted. FSE's 1997 and 1999 joint ESEC/FSE proceedings are recorded as `conf/esec/<year>`, so FSE accepts that key as well.
 - FSE (from 2024) and ISSTA (from 2025) are published in the journal PACMSE. Their papers are journal articles (`dblp:Article`) that carry both the `journals/pacmse` stream and the conference stream; they are included without the proceedings-volume check and are keyed by publication year, since they have no event year. Companion volumes such as `conf/sigsoft/2024c` are not included.
+- CSCW papers from 2017 on are published in the journal PACM HCI (`journals/pacmhci`), so they are fetched as journal articles that also carry the `conf/cscw` stream (which leaves out the PACM HCI issues of other conferences such as CHI PLAY and GROUP) and keyed by **publication year**. Up to 2016 the main proceedings `conf/cscw/<year>` are used; companion volumes (`conf/cscw/<year>c`) are not included.
 - IJCAI is not restricted to the main proceedings, because the IJCAI-99 proceedings record is `conf/ijcai/99` rather than `conf/ijcai/1999` and that year would come back empty. Small workshop volumes in the IJCAI stream (8–35 papers in the years that have one, e.g. 2019, 2024 and 2025) are therefore included.
 
 ### OpenAlex

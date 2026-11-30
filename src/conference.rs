@@ -87,6 +87,7 @@ pub fn list_conferences() -> Vec<(&'static str, &'static str, &'static str)> {
         ("jcybersec", "Journal of Cybersecurity", "Security"),
         // Human-Computer Interaction
         ("chi", "CHI", "HCI"),
+        ("cscw", "CSCW", "HCI"),
         // Software Engineering
         ("icse", "ICSE", "Software Engineering"),
         ("fse", "ESEC/FSE (FSE)", "Software Engineering"),
@@ -96,6 +97,13 @@ pub fn list_conferences() -> Vec<(&'static str, &'static str, &'static str)> {
         ("icsme", "ICSME (ICSM)", "Software Engineering"),
         ("saner", "SANER", "Software Engineering"),
         ("esem", "ESEM", "Software Engineering"),
+        ("tse", "IEEE TSE", "Software Engineering"),
+        ("tosem", "ACM TOSEM", "Software Engineering"),
+        (
+            "emse",
+            "Empirical Software Engineering (EMSE)",
+            "Software Engineering",
+        ),
         // Web と社会的メディア
         ("www", "The Web Conference (WWW)", "Web"),
         ("icwsm", "ICWSM", "Web"),
@@ -149,6 +157,8 @@ pub fn has_arxiv_preprints(conference_id: &str) -> bool {
         | "neurips" | "iclr" | "icml"
         // CV
         | "cvpr" | "iccv"
+        // HCI (CSCW．2017 年からの PACM HCI 誌の論文は arXiv 版があることが多い)
+        | "cscw"
         // AI 全般 (IJCAI は ML 寄りの論文が多く arXiv への投稿が一般的)
         | "ijcai"
         // GameSec (LNCS．Springer の要約は S2/OpenAlex で欠けやすく，arXiv 版が多い)
@@ -303,6 +313,16 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
                 .with_interval(interval)
                 .with_main_proceedings_only(),
         )),
+        // CSCW (DBLP)．2016 年までは本会議録 `conf/cscw/{year}` (companion の `{year}c` は除く)．
+        // 2017 年からの本論文は PACM HCI 誌 (dblp:Article) に載るので，それも含める．
+        // PACM HCI には CHI PLAY・GROUP などの号もあるが，`conf/cscw` の stream を持つ論文だけに絞られる．
+        // 誌の論文には開催年が無く，年は出版年で引く (2025 年は号が "2"・"7" と番号なので号では絞らない)
+        "cscw" => Ok(Arc::new(
+            crate::scraper::dblp::DblpScraper::new("cscw", "CSCW", "cscw", 1986, current_year())
+                .with_interval(interval)
+                .with_main_proceedings_only()
+                .with_journal_articles("pacmhci"),
+        )),
         // The Web Conference (DBLP)．本会議録だけに絞る (Companion の巻を除く)
         "www" => Ok(Arc::new(
             crate::scraper::dblp::DblpScraper::new("www", "The Web Conference (WWW)", "www", 1994, current_year())
@@ -400,6 +420,43 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
             crate::scraper::dblp::DblpScraper::new("esem", "ESEM", "esem", 2007, current_year())
                 .with_interval(interval)
                 .with_main_proceedings_only(),
+        )),
+        // ソフトウェア工学の論文誌 (OpenAlex)．ISSN は Crossref で確かめたもの
+        // IEEE TSE．印刷版・電子版に加え，Crossref に載る 3 つ目の ISSN 2326-3881 も引く
+        "tse" => Ok(Arc::new(
+            crate::scraper::openalex::OpenAlexScraper::new(
+                "tse",
+                "IEEE TSE",
+                "0098-5589",
+                1975,
+                current_year(),
+            )
+            .with_additional_issns(&["1939-3520", "2326-3881"])
+            .with_interval(interval),
+        )),
+        // ACM TOSEM (ISSN 1049-331X / 1557-7392)
+        "tosem" => Ok(Arc::new(
+            crate::scraper::openalex::OpenAlexScraper::new(
+                "tosem",
+                "ACM TOSEM",
+                "1049-331X",
+                1992,
+                current_year(),
+            )
+            .with_additional_issns(&["1557-7392"])
+            .with_interval(interval),
+        )),
+        // Empirical Software Engineering (Springer, ISSN 1382-3256 / 1573-7616)
+        "emse" => Ok(Arc::new(
+            crate::scraper::openalex::OpenAlexScraper::new(
+                "emse",
+                "Empirical Software Engineering (EMSE)",
+                "1382-3256",
+                1996,
+                current_year(),
+            )
+            .with_additional_issns(&["1573-7616"])
+            .with_interval(interval),
         )),
         // ACM conferences (DBLP)
         "kdd" => Ok(Arc::new(
@@ -629,6 +686,48 @@ mod tests {
             assert_eq!(years.first().copied(), Some(first), "{}", id);
             assert_eq!(years.last().copied(), Some(current_year()), "{}", id);
             assert!(has_arxiv_preprints(id), "{}", id);
+        }
+    }
+
+    /// 2026-11-30 に足した場 (ID, 表示名, 分野, 取得元, 開始年)
+    const ADDED_2026_11_30: [(&str, &str, &str, &str, u16); 4] = [
+        ("cscw", "CSCW", "HCI", "dblp", 1986),
+        ("tse", "IEEE TSE", "Software Engineering", "openalex", 1975),
+        ("tosem", "ACM TOSEM", "Software Engineering", "openalex", 1992),
+        (
+            "emse",
+            "Empirical Software Engineering (EMSE)",
+            "Software Engineering",
+            "openalex",
+            1996,
+        ),
+    ];
+
+    #[tokio::test]
+    async fn cscw_and_software_engineering_journals_are_registered() {
+        let all = list_conferences();
+        let client = reqwest::Client::new();
+        for (id, name, field, backend, first) in ADDED_2026_11_30 {
+            assert!(all.contains(&(id, name, field)), "missing {}", id);
+            let s = get_scraper(id, Duration::from_millis(0)).unwrap();
+            assert_eq!(s.id(), id);
+            assert_eq!(s.name(), name);
+            assert_eq!(s.backend_id(), backend, "{}", id);
+            let years = s.fetch_years(&client).await.unwrap();
+            assert_eq!(years.first().copied(), Some(first), "{}", id);
+            assert_eq!(years.last().copied(), Some(current_year()), "{}", id);
+        }
+        // CSCW は CHI と同じ分類
+        let field_of = |id: &str| all.iter().find(|(c, _, _)| *c == id).map(|(_, _, f)| *f);
+        assert_eq!(field_of("cscw"), field_of("chi"));
+    }
+
+    #[test]
+    fn arxiv_tier_covers_cscw_but_not_software_engineering_journals() {
+        // 論文誌は既存の作法 (mnsc・risa・jcybersec) に合わせて arXiv の段に入れない
+        assert!(has_arxiv_preprints("cscw"));
+        for id in ["tse", "tosem", "emse"] {
+            assert!(!has_arxiv_preprints(id), "{}", id);
         }
     }
 

@@ -4,7 +4,7 @@
 
 # conf-scraper
 
-`conf-scraper` collects paper metadata — title, authors, abstract, URL, PDF URL — from 64 conferences and journals in NLP, ML, CV, AI, security, cryptography, networking, data mining, HCI, software engineering, the web and social media, simulation, management science, risk analysis and Japanese academic societies, and keeps it in a local SQLite cache. Once synced, the cache can be filtered by keyword or category, summarized, or read as JSON by other programs such as a dashboard. Each venue is fetched from the source its publisher intends for machine access (ACL Anthology XML, OpenReview, DBLP SPARQL, the IACR ePrint OAI-PMH feed, CiNii Research, …), with rate limiting and `Retry-After` handling built in.
+`conf-scraper` collects paper metadata — title, authors, abstract, URL, PDF URL — from 68 conferences and journals in NLP, ML, CV, AI, security, cryptography, networking, data mining, HCI, software engineering, the web and social media, simulation, management science, risk analysis and Japanese academic societies, and keeps it in a local SQLite cache. Once synced, the cache can be filtered by keyword or category, summarized, or read as JSON by other programs such as a dashboard. Each venue is fetched from the source its publisher intends for machine access (ACL Anthology XML, OpenReview, DBLP SPARQL, the IACR ePrint OAI-PMH feed, CiNii Research, …), with rate limiting and `Retry-After` handling built in.
 
 ## Install
 
