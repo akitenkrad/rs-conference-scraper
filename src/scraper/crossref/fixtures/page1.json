@@ -1,0 +1,24 @@
+{
+  "status": "ok",
+  "message-type": "work-list",
+  "message": {
+    "next-cursor": "CURSOR-2",
+    "total-results": 3,
+    "items": [
+      {
+        "DOI": "10.1093/cybsec/one",
+        "type": "journal-article",
+        "title": ["First Paper"],
+        "author": [{"given": "Ada", "family": "Lovelace"}],
+        "abstract": "<jats:title>Abstract</jats:title><jats:p>Abstract of the first paper.</jats:p>",
+        "published": {"date-parts": [[2020, 2, 1]]}
+      },
+      {
+        "DOI": "10.1093/cybsec/issue",
+        "type": "journal-issue",
+        "title": ["Volume 6, Issue 1"],
+        "published": {"date-parts": [[2020]]}
+      }
+    ]
+  }
+}

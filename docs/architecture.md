@@ -16,7 +16,7 @@ src/
 │   ├── acl/  aamas/  cvf/  iclr/  icml/  jasss/  ndss/  neurips/  usenix/
 │   ├── dblp/        # sparql.rs (primary), api.rs, xml.rs (fallbacks)
 │   ├── eprint/      # oai.rs: OAI-PMH bulk harvest, shared within a run
-│   ├── openalex/    # journals by ISSN
+│   ├── crossref/    # journals by ISSN
 │   └── cinii/       # Japanese journals by ISSN
 ├── cache/           # SQLite access (db.rs) and the JSON reads behind `query` (query.rs)
 ├── filter/          # keyword and category filters

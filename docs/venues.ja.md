@@ -97,7 +97,7 @@
 | CRYPTO，EUROCRYPT，ASIACRYPT | DBLP の SPARQL エンドポイント．アブストラクトは ePrint の OAI-PMH とタイトルで照合 | SPARQL ＋ OAI-PMH | 一部 |
 | IACR ePrint | eprint.iacr.org の OAI-PMH（メタデータは CC0） | OAI-PMH の一括取得 | あり |
 | JASSS | jasss.org | HTML の取得 | あり |
-| J. Math. Sociol.，Simulation & Gaming，Management Science，Risk Analysis，Journal of Cybersecurity，IEEE TSE，ACM TOSEM，EMSE | OpenAlex API（api.openalex.org） | JSON API（ISSN で絞り込み） | 一部 |
+| J. Math. Sociol.，Simulation & Gaming，Management Science，Risk Analysis，Journal of Cybersecurity，IEEE TSE，ACM TOSEM，EMSE | Crossref REST API（api.crossref.org） | JSON API（ISSN ごとの論文一覧） | 一部 |
 | 人工知能学会論文誌，情報処理学会論文誌，電子情報通信学会論文誌D，シミュレーション&ゲーミング | CiNii Research API（cir.nii.ac.jp） | JSON-LD API（ISSN で絞り込み．`CINII_APPID` が必要） | 一部（ライセンスによる） |
 
 アブストラクトが «なし» や «一部» の学会は，[`enrich`](cli.ja.md#enrich) で補えます．
@@ -123,11 +123,16 @@
 - **IJCAI は絞り込まない**：IJCAI-99 の本会議録の記録が `conf/ijcai/1999` ではなく `conf/ijcai/99` なので，絞り込むとその年が空になります．
     - そのため，IJCAI の stream に載る小さなワークショップの巻（ある年で 8〜35 件．2019・2024・2025 年など）も含まれます．
 
-### OpenAlex
+### Crossref
 
-- **選び方**：`primary_location.source.issn` と出版年で論文を選びます．
-    - 印刷版と電子版の ISSN を両方持つ誌は，両方で引きます（`issn:AAAA-AAAA|BBBB-BBBB` は OR の絞り込み）．OpenAlex には片方しか記録されていないことがあるためです．
-- **対象**：種類が `article` と `review` のものだけを残します．社説・正誤表・前付けは除きます．
+- **選び方**：`/journals/{ISSN}/works` から，出版日（`from-pub-date`／`until-pub-date` でその年の 1 年間）と `type:journal-article` で絞って取ります．`next-cursor` をたどって 1,000 件ずつ取ります．API キーや連絡先は送りません．
+    - 印刷版と電子版の ISSN を両方持つ誌は，それぞれの ISSN で引き，DOI（大文字小文字を区別しない）で重複を除きます．
+- **年の決め方**：`published`，無ければ `published-print`，さらに無ければ `published-online` の年を使います．問い合わせた年と違う年の論文は，その年の一覧に任せます．
+- **対象**：`journal-article` はすべて残します．論文として登録された正誤表・訂正・社説も入ります．
+- **タイトルと著者名**：`<i>` などの書式タグを除き，実体参照（`&amp;` など）を戻し，改行を含む連続した空白を 1 つにまとめます．アブストラクトは JATS から平文にします．無いものは `enrich` で補います．
+- **重複の扱い**：`sync` は，同じ学会に同じ DOI の URL（`https://doi.org/…`．大文字小文字を区別しない）の論文が既にあれば，年を問わず保存しません．以前 OpenAlex から別の表記のタイトルで保存した論文が二重に入らないようにするためです．DOI の URL を持たない論文は，従来どおりタイトルだけで判断します．
+- **同時要求**：複数の誌を並行して同期しても，Crossref への要求はプロセス全体で 1 本ずつにします．API キーなしの公開プールは同時接続をごく少数しか許さないためです．
+- 2026 年 12 月までは OpenAlex から取っていましたが，API キーなしの 1 日の無料枠が同期の途中で尽きるため，Crossref に切り替えました．
 
 ### WEIS
 

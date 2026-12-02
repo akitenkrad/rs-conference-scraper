@@ -1,0 +1,22 @@
+{
+  "status": "ok",
+  "message-type": "work-list",
+  "message": {
+    "next-cursor": "P-2",
+    "total-results": 2,
+    "items": [
+      {
+        "DOI": "10.1093/cybsec/a",
+        "type": "journal-article",
+        "title": ["Paper A (print)"],
+        "published": {"date-parts": [[2020]]}
+      },
+      {
+        "DOI": "10.1093/cybsec/b",
+        "type": "journal-article",
+        "title": ["Paper B"],
+        "published": {"date-parts": [[2020]]}
+      }
+    ]
+  }
+}

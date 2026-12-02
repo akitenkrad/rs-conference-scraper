@@ -44,7 +44,7 @@ conf-scraper filter --conference cvpr --year 2020-2024 \
 
 ## 3. 欠けたアブストラクトを補う
 
-取得元によっては，アブストラクトを公開していません．DBLP から取る学会，AAMAS，OpenAlex と CiNii の一部がこれにあたります．
+取得元によっては，アブストラクトを公開していません．DBLP から取る学会，AAMAS，Crossref と CiNii の一部がこれにあたります．
 
 `enrich` は，アブストラクトを次の順に探し，最初に見つかったものを使います．
 

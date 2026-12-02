@@ -421,10 +421,10 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
                 .with_interval(interval)
                 .with_main_proceedings_only(),
         )),
-        // ソフトウェア工学の論文誌 (OpenAlex)．ISSN は Crossref で確かめたもの
-        // IEEE TSE．印刷版・電子版に加え，Crossref に載る 3 つ目の ISSN 2326-3881 も引く
+        // ソフトウェア工学の論文誌 (Crossref)．ISSN は Crossref で確かめたもの
+        // IEEE TSE．印刷版・電子版に加え，Crossref に載る 3 つ目の ISSN 2326-3881 も引く (DOI で重複を除く)
         "tse" => Ok(Arc::new(
-            crate::scraper::openalex::OpenAlexScraper::new(
+            crate::scraper::crossref::CrossrefScraper::new(
                 "tse",
                 "IEEE TSE",
                 "0098-5589",
@@ -436,7 +436,7 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
         )),
         // ACM TOSEM (ISSN 1049-331X / 1557-7392)
         "tosem" => Ok(Arc::new(
-            crate::scraper::openalex::OpenAlexScraper::new(
+            crate::scraper::crossref::CrossrefScraper::new(
                 "tosem",
                 "ACM TOSEM",
                 "1049-331X",
@@ -448,7 +448,7 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
         )),
         // Empirical Software Engineering (Springer, ISSN 1382-3256 / 1573-7616)
         "emse" => Ok(Arc::new(
-            crate::scraper::openalex::OpenAlexScraper::new(
+            crate::scraper::crossref::CrossrefScraper::new(
                 "emse",
                 "Empirical Software Engineering (EMSE)",
                 "1382-3256",
@@ -483,9 +483,9 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
         "jasss" => Ok(Arc::new(
             crate::scraper::jasss::JasssScraper::new().with_interval(interval),
         )),
-        // Journal of Mathematical Sociology (OpenAlex, ISSN 0022-250X)
+        // Journal of Mathematical Sociology (Crossref, ISSN 0022-250X)
         "jms" => Ok(Arc::new(
-            crate::scraper::openalex::OpenAlexScraper::new(
+            crate::scraper::crossref::CrossrefScraper::new(
                 "jms",
                 "J. Math. Sociol.",
                 "0022-250X",
@@ -494,9 +494,9 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
             )
             .with_interval(interval),
         )),
-        // Simulation & Gaming (SAGE, OpenAlex, ISSN 1046-8781)
+        // Simulation & Gaming (SAGE, Crossref, ISSN 1046-8781)
         "sng" => Ok(Arc::new(
-            crate::scraper::openalex::OpenAlexScraper::new(
+            crate::scraper::crossref::CrossrefScraper::new(
                 "sng",
                 "Simulation & Gaming",
                 "1046-8781",
@@ -505,9 +505,9 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
             )
             .with_interval(interval),
         )),
-        // Management Science (INFORMS, OpenAlex, ISSN 0025-1909 / 1526-5501)
+        // Management Science (INFORMS, Crossref, ISSN 0025-1909 / 1526-5501)
         "mnsc" => Ok(Arc::new(
-            crate::scraper::openalex::OpenAlexScraper::new(
+            crate::scraper::crossref::CrossrefScraper::new(
                 "mnsc",
                 "Management Science",
                 "0025-1909",
@@ -517,9 +517,9 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
             .with_additional_issns(&["1526-5501"])
             .with_interval(interval),
         )),
-        // Risk Analysis (Wiley, OpenAlex, ISSN 0272-4332 / 1539-6924)
+        // Risk Analysis (Wiley, Crossref, ISSN 0272-4332 / 1539-6924)
         "risa" => Ok(Arc::new(
-            crate::scraper::openalex::OpenAlexScraper::new(
+            crate::scraper::crossref::CrossrefScraper::new(
                 "risa",
                 "Risk Analysis",
                 "0272-4332",
@@ -529,9 +529,9 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
             .with_additional_issns(&["1539-6924"])
             .with_interval(interval),
         )),
-        // Journal of Cybersecurity (OUP, OpenAlex, ISSN 2057-2085 / 2057-2093)
+        // Journal of Cybersecurity (OUP, Crossref, ISSN 2057-2085 / 2057-2093)
         "jcybersec" => Ok(Arc::new(
-            crate::scraper::openalex::OpenAlexScraper::new(
+            crate::scraper::crossref::CrossrefScraper::new(
                 "jcybersec",
                 "Journal of Cybersecurity",
                 "2057-2085",
@@ -622,7 +622,7 @@ mod tests {
             assert_eq!(s.name(), name);
             let backend = match id {
                 "gamesec" | "ijcai" => "dblp",
-                _ => "openalex",
+                _ => "crossref",
             };
             assert_eq!(s.backend_id(), backend, "{}", id);
         }
@@ -692,13 +692,13 @@ mod tests {
     /// 2026-11-30 に足した場 (ID, 表示名, 分野, 取得元, 開始年)
     const ADDED_2026_11_30: [(&str, &str, &str, &str, u16); 4] = [
         ("cscw", "CSCW", "HCI", "dblp", 1986),
-        ("tse", "IEEE TSE", "Software Engineering", "openalex", 1975),
-        ("tosem", "ACM TOSEM", "Software Engineering", "openalex", 1992),
+        ("tse", "IEEE TSE", "Software Engineering", "crossref", 1975),
+        ("tosem", "ACM TOSEM", "Software Engineering", "crossref", 1992),
         (
             "emse",
             "Empirical Software Engineering (EMSE)",
             "Software Engineering",
-            "openalex",
+            "crossref",
             1996,
         ),
     ];

@@ -39,6 +39,7 @@ pub(crate) fn redact_url(url: &str) -> String {
 pub mod aamas;
 pub mod acl;
 pub mod cinii;
+pub mod crossref;
 pub mod cvf;
 pub mod dblp;
 pub mod eprint;
@@ -48,7 +49,6 @@ pub mod jasss;
 pub mod miniconf;
 pub mod ndss;
 pub mod neurips;
-pub mod openalex;
 pub mod usenix;
 pub mod weis;
 

@@ -43,7 +43,7 @@ conf-scraper sync --conference crypto --year 2020-2024
 # Sync IEEE S&P 2024 (via the DBLP SPARQL endpoint, no abstracts)
 conf-scraper sync --conference sp --year 2024
 
-# Sync Journal of Mathematical Sociology 2020-2024 (via OpenAlex API)
+# Sync Journal of Mathematical Sociology 2020-2024 (via Crossref REST API)
 conf-scraper sync --conference jms --year 2020-2024
 
 # Sync TJSAI via CiNii Research — requires CINII_APPID

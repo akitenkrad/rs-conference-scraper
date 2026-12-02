@@ -72,6 +72,18 @@ impl CacheDb {
         Ok(ids)
     }
 
+    /// 会議の保存済み論文のうち，url が DOI（`https://doi.org/…`）のものを小文字にして返す（年は問わない）
+    pub fn doi_urls(&self, conference: &str) -> Result<HashSet<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT lower(trim(url)) FROM papers
+             WHERE conference=?1 AND lower(trim(url)) LIKE 'https://doi.org/%'",
+        )?;
+        let urls = stmt
+            .query_map(params![conference], |row| row.get(0))?
+            .collect::<Result<HashSet<String>, _>>()?;
+        Ok(urls)
+    }
+
     /// 同期完了をマーク
     pub fn mark_completed(&self, conference: &str, year: u16, paper_count: usize) -> Result<()> {
         self.conn.execute(
@@ -503,6 +515,28 @@ mod tests {
     fn open_test_db() -> CacheDb {
         let dir = tempdir().unwrap();
         CacheDb::open(dir.path()).unwrap()
+    }
+
+    #[test]
+    fn doi_urls_returns_lowercased_doi_urls_of_the_conference_across_years() {
+        let mut db = open_test_db();
+        let mut a = make_test_paper("a", "sng", 2025);
+        a.url = "https://doi.org/10.1177/ABC".to_string();
+        let mut b = make_test_paper("b", "sng", 2026);
+        b.url = "https://doi.org/10.1177/def".to_string();
+        let c = make_test_paper("c", "sng", 2026); // DOI でない url
+        let mut d = make_test_paper("d", "jms", 2026);
+        d.url = "https://doi.org/10.1080/xyz".to_string();
+        db.insert_papers(&[a, b, c, d]).unwrap();
+
+        let urls = db.doi_urls("sng").unwrap();
+        let expected: HashSet<String> = [
+            "https://doi.org/10.1177/abc".to_string(),
+            "https://doi.org/10.1177/def".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(urls, expected);
     }
 
     #[test]

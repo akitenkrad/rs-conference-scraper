@@ -43,7 +43,7 @@ conf-scraper sync --conference crypto --year 2020-2024
 # IEEE S&P 2024 を同期する（DBLP の SPARQL から．アブストラクトは無し）
 conf-scraper sync --conference sp --year 2024
 
-# Journal of Mathematical Sociology 2020-2024 を同期する（OpenAlex API から）
+# Journal of Mathematical Sociology 2020-2024 を同期する（Crossref REST API から）
 conf-scraper sync --conference jms --year 2020-2024
 
 # 人工知能学会論文誌を CiNii Research から同期する（CINII_APPID が必要）

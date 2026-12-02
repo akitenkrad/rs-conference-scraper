@@ -16,7 +16,7 @@ src/
 │   ├── acl/  aamas/  cvf/  iclr/  icml/  jasss/  ndss/  neurips/  usenix/
 │   ├── dblp/        # sparql.rs（主），api.rs と xml.rs（予備）
 │   ├── eprint/      # oai.rs：OAI-PMH の一括取得．1 回の実行の中で共有する
-│   ├── openalex/    # ISSN で引く論文誌
+│   ├── crossref/    # ISSN で引く論文誌
 │   └── cinii/       # ISSN で引く国内の論文誌
 ├── cache/           # SQLite の読み書き（db.rs）と query の JSON（query.rs）
 ├── filter/          # キーワードとカテゴリの絞り込み

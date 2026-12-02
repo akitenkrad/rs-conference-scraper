@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use crate::cache::CacheDb;
 use crate::cli::{SyncArgs, parse_year_range};
 use crate::conference;
 use crate::scraper::build_http_client;
-use crate::types::{Paper, compute_id};
+use crate::types::{Paper, PaperListEntry, compute_id};
 
 pub mod progress;
 
@@ -149,6 +149,39 @@ fn recheck_completed_year(year: u16, current_year: u16) -> bool {
     year.saturating_add(1) >= current_year
 }
 
+/// DOI の URL（`https://doi.org/…`）なら，照合に使うキー（小文字）を返す．
+///
+/// DOI の形でない URL（空，会議の頁，プログラムの頁など）は照合に使わない．
+/// 複数の論文が同じ頁を指す取得元があるため．
+fn doi_url_key(url: &str) -> Option<String> {
+    let key = url.trim().to_lowercase();
+    key.starts_with("https://doi.org/").then_some(key)
+}
+
+/// まだ保存していない論文か．題 ID が同じ年に既にあるか，DOI が同じ会議の
+/// どこかの年に既にあれば保存済みとみなす（取得元を替えて題の表記が変わっても二重に入れない．MYTASK-3730）．
+fn is_pending(
+    entry: &PaperListEntry,
+    fetched_ids: &HashSet<String>,
+    known_dois: &HashSet<String>,
+) -> bool {
+    if fetched_ids.contains(&compute_id(&entry.title)) {
+        return false;
+    }
+    !doi_url_key(&entry.detail_url).is_some_and(|key| known_dois.contains(&key))
+}
+
+/// 保存する直前に，DOI が既にある論文を除く．残した論文の DOI は `known_dois` に足す
+/// （同じバッチの中の重複も除くため）．除いた件数を返す．
+fn drop_known_dois(papers: &mut Vec<Paper>, known_dois: &mut HashSet<String>) -> usize {
+    let before = papers.len();
+    papers.retain(|p| match doi_url_key(&p.url) {
+        Some(key) => known_dois.insert(key),
+        None => true,
+    });
+    before - papers.len()
+}
+
 fn reconcile_paper_year(paper: &mut Paper, sync_year: u16) -> bool {
     if paper.year == sync_year {
         return false;
@@ -232,14 +265,12 @@ async fn run_sync_single(
             continue;
         }
 
-        // Filter out already fetched papers
+        // Filter out already fetched papers (same title ID in this year, or same DOI in this conference)
         let fetched_ids = db.fetched_ids(scraper.id(), *year)?;
+        let mut known_dois = db.doi_urls(scraper.id())?;
         let pending: Vec<_> = paper_entries
             .into_iter()
-            .filter(|e| {
-                let id = compute_id(&e.title);
-                !fetched_ids.contains(&id)
-            })
+            .filter(|e| is_pending(e, &fetched_ids, &known_dois))
             .collect();
 
         progress.log(&format!(
@@ -313,6 +344,13 @@ async fn run_sync_single(
             }
             failed_papers += errors.len();
 
+            let duplicates = drop_known_dois(&mut buffer, &mut known_dois);
+            if duplicates > 0 {
+                progress.log(&format!(
+                    "Year {}: skipped {} papers whose DOI is already cached",
+                    year, duplicates
+                ));
+            }
             let inserted = db.insert_papers(&buffer)?;
             tracing::debug!(
                 "Checkpoint: inserted {} papers for {}/{}",
@@ -398,6 +436,88 @@ mod tests {
 
         assert!(!reconcile_paper_year(&mut paper, 2019));
         assert_eq!(paper.year, 2019);
+    }
+
+    fn entry(title: &str, url: &str) -> PaperListEntry {
+        PaperListEntry {
+            title: title.to_string(),
+            authors: vec![],
+            detail_url: url.to_string(),
+            track: None,
+        }
+    }
+
+    fn set(items: &[&str]) -> HashSet<String> {
+        items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn same_doi_with_different_title_is_not_pending() {
+        // 既存の行 (OpenAlex 由来) は `&amp;` と `<i>` を持ち，Crossref 側は正規化した題で来る
+        let fetched_ids = set(&[&compute_id("Catch &amp; <i>Heal</i>")]);
+        let known_dois = set(&["https://doi.org/10.1177/abc"]);
+        let e = entry("Catch & Heal", "https://doi.org/10.1177/ABC");
+        assert!(!is_pending(&e, &fetched_ids, &known_dois));
+
+        let mut papers = vec![Paper {
+            url: "https://doi.org/10.1177/ABC".to_string(),
+            title: "Catch & Heal".to_string(),
+            ..sample_paper(2026)
+        }];
+        let mut known = known_dois.clone();
+        assert_eq!(drop_known_dois(&mut papers, &mut known), 1);
+        assert!(papers.is_empty());
+    }
+
+    #[test]
+    fn new_doi_is_pending_and_duplicates_in_one_batch_are_dropped() {
+        let known_dois = set(&["https://doi.org/10.1177/abc"]);
+        let e = entry("New Paper", "https://doi.org/10.1177/new");
+        assert!(is_pending(&e, &HashSet::new(), &known_dois));
+
+        let paper = |title: &str, url: &str| Paper {
+            title: title.to_string(),
+            url: url.to_string(),
+            ..sample_paper(2026)
+        };
+        let mut papers = vec![
+            paper("New Paper", "https://doi.org/10.1177/new"),
+            paper("New paper (again)", "https://doi.org/10.1177/NEW"),
+        ];
+        let mut known = known_dois.clone();
+        assert_eq!(drop_known_dois(&mut papers, &mut known), 1);
+        assert_eq!(papers.len(), 1);
+        assert_eq!(papers[0].title, "New Paper");
+    }
+
+    #[test]
+    fn papers_without_doi_url_are_judged_by_title_id_only() {
+        let fetched_ids = set(&[&compute_id("Known Title")]);
+        let known_dois = set(&["https://doi.org/10.1/x"]);
+        let known = entry("Known Title", "");
+        let other = entry("Other Title", "");
+        assert!(!is_pending(&known, &fetched_ids, &known_dois));
+        assert!(is_pending(&other, &fetched_ids, &known_dois));
+        // DOI の形でない url (会議の頁など) は照合に使わない
+        assert!(is_pending(
+            &entry("Other Title", "https://example.com/program"),
+            &fetched_ids,
+            &set(&["https://example.com/program"])
+        ));
+
+        let mut papers = vec![
+            Paper {
+                url: String::new(),
+                ..sample_paper(2026)
+            },
+            Paper {
+                url: String::new(),
+                ..sample_paper(2026)
+            },
+        ];
+        let mut known = known_dois.clone();
+        assert_eq!(drop_known_dois(&mut papers, &mut known), 0);
+        assert_eq!(papers.len(), 2);
     }
 
     #[test]

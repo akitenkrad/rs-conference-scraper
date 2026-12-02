@@ -97,7 +97,7 @@ Years run up to the current year. Asking for an edition that has not been publis
 | CRYPTO, EUROCRYPT, ASIACRYPT | DBLP SPARQL endpoint; abstracts from the ePrint OAI-PMH feed, matched by title | SPARQL + OAI-PMH | Partial |
 | IACR ePrint | eprint.iacr.org OAI-PMH (CC0 metadata) | OAI-PMH bulk harvest | Yes |
 | JASSS | jasss.org | HTML scrape | Yes |
-| J. Math. Sociol., Simulation & Gaming, Management Science, Risk Analysis, Journal of Cybersecurity, IEEE TSE, ACM TOSEM, EMSE | OpenAlex API (api.openalex.org) | JSON API (ISSN filter) | Partial |
+| J. Math. Sociol., Simulation & Gaming, Management Science, Risk Analysis, Journal of Cybersecurity, IEEE TSE, ACM TOSEM, EMSE | Crossref REST API (api.crossref.org) | JSON API (per-ISSN works) | Partial |
 | TJSAI, IPSJ-JNL, IEICE-D, JASAG SG | CiNii Research API (cir.nii.ac.jp) | JSON-LD API (ISSN filter, requires `CINII_APPID`) | Partial (license-gated) |
 
 Venues marked **No** or **Partial** can be completed with [`enrich`](cli.md#enrich).
@@ -118,10 +118,16 @@ Venues marked **No** or **Partial** can be completed with [`enrich`](cli.md#enri
 - CSCW papers from 2017 on are published in the journal PACM HCI (`journals/pacmhci`), so they are fetched as journal articles that also carry the `conf/cscw` stream (which leaves out the PACM HCI issues of other conferences such as CHI PLAY and GROUP) and keyed by **publication year**. Up to 2016 the main proceedings `conf/cscw/<year>` are used; companion volumes (`conf/cscw/<year>c`) are not included.
 - IJCAI is not restricted to the main proceedings, because the IJCAI-99 proceedings record is `conf/ijcai/99` rather than `conf/ijcai/1999` and that year would come back empty. Small workshop volumes in the IJCAI stream (8–35 papers in the years that have one, e.g. 2019, 2024 and 2025) are therefore included.
 
-### OpenAlex
+### Crossref
 
-- Works are selected by `primary_location.source.issn` and publication year. Journals with both a print and an electronic ISSN are queried with both (`issn:AAAA-AAAA|BBBB-BBBB`, an OR filter), because OpenAlex may record only one of them.
-- Only works of type `article` and `review` are kept; editorials, errata and front matter are dropped.
+- Works are listed from `/journals/{ISSN}/works`, filtered by publication date (`from-pub-date` / `until-pub-date` for the whole year) and `type:journal-article`, following `next-cursor` 1,000 records at a time. No API key or contact address is sent.
+- Journals with both a print and an electronic ISSN are queried with each ISSN, and duplicates are removed by DOI (case-insensitive).
+- The year is taken from `published`, then `published-print`, then `published-online`. A work dated in another year than the one queried is left to that year's listing.
+- Every `journal-article` is kept, so errata, corrections and editorials registered as journal articles are included.
+- Titles and author names are normalized: inline markup such as `<i>` is removed, HTML entities (`&amp;`) are decoded and runs of whitespace, including line breaks, become one space. Abstracts are converted from JATS to plain text; works without one are left for `enrich`.
+- `sync` does not store a paper whose DOI URL (`https://doi.org/…`, compared case-insensitively) is already cached for the same venue in any year, so papers fetched earlier from OpenAlex under a differently written title are not stored twice. Papers without a DOI URL are matched by title only.
+- Crossref requests are made one at a time across the whole process, even when several journals are synced in parallel, because the anonymous pool allows very few concurrent connections.
+- Until December 2026 these journals were fetched from OpenAlex, whose anonymous daily quota ran out in the middle of a sync.
 
 ### WEIS
 

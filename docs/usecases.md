@@ -43,7 +43,7 @@ conf-scraper filter --conference cvpr --year 2020-2024 \
 
 ## 3. Fill in missing abstracts
 
-Some sources do not publish abstracts (DBLP-based venues, AAMAS, part of OpenAlex and CiNii). `enrich` looks them up in Semantic Scholar, OpenAlex, arXiv, Crossref, the paper's HTML page and finally its PDF, stopping at the first hit.
+Some sources do not publish abstracts (DBLP-based venues, AAMAS, part of Crossref and CiNii). `enrich` looks them up in Semantic Scholar, OpenAlex, arXiv, Crossref, the paper's HTML page and finally its PDF, stopping at the first hit.
 
 ```bash
 conf-scraper enrich --conference sp,ccs --year 2024-2025

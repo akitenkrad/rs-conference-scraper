@@ -1,0 +1,9 @@
+{
+  "status": "ok",
+  "message-type": "work-list",
+  "message": {
+    "next-cursor": "CURSOR-4",
+    "total-results": 3,
+    "items": []
+  }
+}
