@@ -396,11 +396,7 @@ mod tests {
     fn main_proceedings_query_filters_by_proceedings_record() {
         let q = build_main_proceedings_query("uss", 2008).unwrap();
         assert!(q.contains("dblp:publishedAsPartOf ?vol"), "{}", q);
-        assert!(
-            q.contains("<https://dblp.org/rec/conf/uss/2008>"),
-            "{}",
-            q
-        );
+        assert!(q.contains("<https://dblp.org/rec/conf/uss/2008>"), "{}", q);
         assert!(q.contains("a dblp:Inproceedings"), "{}", q);
         assert!(!q.contains("dblp:Article"), "{}", q);
         assert!(!q.contains("FILTER REGEX"), "{}", q);
@@ -473,9 +469,7 @@ mod tests {
         let q = build_main_proceedings_query_with("sigsoft", 2025, &filter).unwrap();
         // どちらの分岐も会議の stream に属する
         assert!(
-            q.contains(
-                "?paper dblp:publishedInStream <https://dblp.org/streams/conf/sigsoft> ;"
-            ),
+            q.contains("?paper dblp:publishedInStream <https://dblp.org/streams/conf/sigsoft> ;"),
             "{}",
             q
         );
@@ -851,7 +845,12 @@ SELECT ?paper ?title ?doc ?ord ?name WHERE {
     #[test]
     fn cscw_2015_query_still_lists_main_proceedings_volume() {
         let q = build_main_proceedings_query_with("cscw", 2015, &cscw_filter()).unwrap();
-        assert_eq!(volumes(&q)[0], "<https://dblp.org/rec/conf/cscw/2015>", "{}", q);
+        assert_eq!(
+            volumes(&q)[0],
+            "<https://dblp.org/rec/conf/cscw/2015>",
+            "{}",
+            q
+        );
         assert!(
             q.contains("?paper a dblp:Inproceedings ;\n           dblp:publishedAsPartOf ?vol ."),
             "{}",

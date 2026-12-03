@@ -68,7 +68,9 @@ impl ConferenceScraper for IclrScraper {
         year: u16,
     ) -> Result<Vec<PaperListEntry>> {
         self.fetches_site_abstracts.store(false, Ordering::SeqCst);
-        let papers = match api::fetch_papers_for_year(client, &self.session, year, self.interval).await {
+        let papers = match api::fetch_papers_for_year(client, &self.session, year, self.interval)
+            .await
+        {
             Ok(papers) => papers,
             Err(err) => {
                 // OpenReview がボット確認で匿名の取得を断る年 (2026 など) は，公式サイトの一覧 JSON を使う．
@@ -130,7 +132,9 @@ impl ConferenceScraper for IclrScraper {
         };
         let site_url = self.site_urls.read().await.get(&id).cloned();
         if let Some(site_url) = site_url {
-            match crate::scraper::miniconf::fetch_site_abstract(client, &site_url, self.interval).await {
+            match crate::scraper::miniconf::fetch_site_abstract(client, &site_url, self.interval)
+                .await
+            {
                 Ok(abs) => return Ok(crate::scraper::miniconf::with_abstract(paper, abs)),
                 // 要約が取れなくても論文は残す (enrich で後から補える)
                 Err(err) => tracing::warn!("ICLR: {err:#}"),

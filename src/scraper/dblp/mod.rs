@@ -97,7 +97,11 @@ impl DblpScraper {
     /// `with_main_proceedings_only()` のときだけ効く．キーの検証はクエリを組むときに行う．
     pub fn with_journal_articles(mut self, journal: &str) -> Self {
         let journal = journal.to_string();
-        if !self.main_proceedings_filter.journal_articles.contains(&journal) {
+        if !self
+            .main_proceedings_filter
+            .journal_articles
+            .contains(&journal)
+        {
             self.main_proceedings_filter.journal_articles.push(journal);
         }
         self
@@ -321,7 +325,12 @@ mod tests {
     fn main_proceedings_filter_builders_set_their_fields() {
         let default = DblpScraper::new("icse", "ICSE", "icse", 1976, 2026);
         assert!(default.main_proceedings_filter.proceedings_keys.is_empty());
-        assert!(default.main_proceedings_filter.extra_volume_suffixes.is_empty());
+        assert!(
+            default
+                .main_proceedings_filter
+                .extra_volume_suffixes
+                .is_empty()
+        );
         assert!(default.main_proceedings_filter.journal_articles.is_empty());
 
         let s = default
@@ -329,8 +338,14 @@ mod tests {
             .with_proceedings_keys(&["saner", "wcre"])
             .with_extra_volume_suffixes(&["seis"])
             .with_pacmse_articles();
-        assert_eq!(s.main_proceedings_filter.proceedings_keys, vec!["saner", "wcre"]);
-        assert_eq!(s.main_proceedings_filter.extra_volume_suffixes, vec!["seis"]);
+        assert_eq!(
+            s.main_proceedings_filter.proceedings_keys,
+            vec!["saner", "wcre"]
+        );
+        assert_eq!(
+            s.main_proceedings_filter.extra_volume_suffixes,
+            vec!["seis"]
+        );
         assert_eq!(s.main_proceedings_filter.journal_articles, vec!["pacmse"]);
     }
 
@@ -358,7 +373,11 @@ mod tests {
             .with_sparql_endpoint("http://127.0.0.1:9/sparql");
         let client = reqwest::Client::new();
         let err = scraper.fetch_paper_list(&client, 2020).await.unwrap_err();
-        assert!(format!("{:#}", err).contains("invalid DBLP journal key"), "{:#}", err);
+        assert!(
+            format!("{:#}", err).contains("invalid DBLP journal key"),
+            "{:#}",
+            err
+        );
     }
 
     #[tokio::test]

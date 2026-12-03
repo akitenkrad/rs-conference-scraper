@@ -26,7 +26,10 @@ const DEFAULT_INTERVAL: Duration = Duration::from_millis(1500);
 const PROGRAM_PAGES: &[(u16, &str)] = &[
     (2020, "https://weis2020.econinfosec.org/program/agenda/"),
     (2021, "https://weis2021.econinfosec.org/program/agenda/"),
-    (2022, "https://weis2022.econinfosec.org/program/accepted-papers/"),
+    (
+        2022,
+        "https://weis2022.econinfosec.org/program/accepted-papers/",
+    ),
     (2023, "https://weis2023.econinfosec.org/program/"),
     (2026, "https://weis2026.econinfosec.org/program/"),
 ];
@@ -248,14 +251,32 @@ mod tests {
     fn parses_pdf_link_style_2021() {
         let html = r#"<ul><li><a href="https://weis2021.econinfosec.org/wp-content/uploads/sites/9/2021/06/weis21-chua.pdf"><em>Measuring the Deterioration of Trust on the Dark Web: Evidence from Operation Bayonet</em></a>, Scott Lee Chua</li>
         <li><a href="https://weis2021.econinfosec.org/wp-content/uploads/sites/9/2021/06/weis21-anderson.pdf"><em>Silicon Den: Cybercrime is Entrepreneurship</em></a>, Ross Anderson, Rainer Böhme, Richard Clayton, Ben Collier</li></ul>"#;
-        let papers = parse_program(html, "https://weis2021.econinfosec.org/program/agenda/", 2021);
+        let papers = parse_program(
+            html,
+            "https://weis2021.econinfosec.org/program/agenda/",
+            2021,
+        );
         assert_eq!(papers.len(), 2);
-        assert_eq!(papers[1].title, "Silicon Den: Cybercrime is Entrepreneurship");
+        assert_eq!(
+            papers[1].title,
+            "Silicon Den: Cybercrime is Entrepreneurship"
+        );
         assert_eq!(
             papers[1].authors,
-            vec!["Ross Anderson", "Rainer Böhme", "Richard Clayton", "Ben Collier"]
+            vec![
+                "Ross Anderson",
+                "Rainer Böhme",
+                "Richard Clayton",
+                "Ben Collier"
+            ]
         );
-        assert!(papers[0].pdf_url.as_deref().unwrap().ends_with("weis21-chua.pdf"));
+        assert!(
+            papers[0]
+                .pdf_url
+                .as_deref()
+                .unwrap()
+                .ends_with("weis21-chua.pdf")
+        );
     }
 
     #[test]
@@ -264,11 +285,16 @@ mod tests {
         <p><a href="/wp-content/uploads/sites/11/2023/06/weis23-theriot.pdf"><i>Does Decomposing Losses Improve Our Understanding?</i></a><br> <b>Justin Theriot</b> &amp; Benjamin Gowan</p>"#;
         let papers = parse_program(html, "https://weis2023.econinfosec.org/program/", 2023);
         assert_eq!(papers.len(), 2);
-        assert_eq!(papers[0].title, "M&A Effect on Data Breaches in Hospitals: 2010-2022");
+        assert_eq!(
+            papers[0].title,
+            "M&A Effect on Data Breaches in Hospitals: 2010-2022"
+        );
         assert_eq!(papers[0].authors, vec!["Nan Clement"]);
         assert_eq!(
             papers[0].pdf_url.as_deref(),
-            Some("https://weis2023.econinfosec.org/wp-content/uploads/sites/11/2023/06/weis23-clement.pdf")
+            Some(
+                "https://weis2023.econinfosec.org/wp-content/uploads/sites/11/2023/06/weis23-clement.pdf"
+            )
         );
         assert_eq!(papers[1].authors, vec!["Justin Theriot", "Benjamin Gowan"]);
     }
@@ -277,7 +303,11 @@ mod tests {
     fn parses_strong_title_style_2022() {
         let html = r#"<ul><li><strong>Characterising 0-Day Exploit Brokers</strong>. Daniel W Woods (<em>University of Innsbruck</em>), Matthias Dellago (<em>University of Innsbruck</em>), Andrew Simpson (<em>University of Oxford</em>)</li>
         <li><strong>Lunch</strong></li></ul>"#;
-        let papers = parse_program(html, "https://weis2022.econinfosec.org/program/accepted-papers/", 2022);
+        let papers = parse_program(
+            html,
+            "https://weis2022.econinfosec.org/program/accepted-papers/",
+            2022,
+        );
         assert_eq!(papers.len(), 1);
         assert_eq!(papers[0].title, "Characterising 0-Day Exploit Brokers");
         assert_eq!(

@@ -65,7 +65,10 @@ pub async fn fetch_entries(
     if entries.is_empty() {
         bail!("MiniConf data has no papers: {url}");
     }
-    let without_abstract = entries.iter().filter(|e| e.paper.r#abstract.is_empty()).count();
+    let without_abstract = entries
+        .iter()
+        .filter(|e| e.paper.r#abstract.is_empty())
+        .count();
     tracing::info!(
         "{conf_id} {year}: {} papers from {url} ({without_abstract} without abstract)",
         entries.len()
@@ -86,7 +89,12 @@ pub async fn fetch_site_abstract(
 /// 論文の頁の要約 (MiniConf の `abstract-text-inner`．古い頁は `#abstract`)
 pub fn parse_site_abstract(html: &str) -> Option<String> {
     let doc = scraper::Html::parse_document(html);
-    for sel in [".abstract-text-inner", "#abstractText", "#abstract", "div.abstract"] {
+    for sel in [
+        ".abstract-text-inner",
+        "#abstractText",
+        "#abstract",
+        "div.abstract",
+    ] {
         let selector = scraper::Selector::parse(sel).ok()?;
         if let Some(el) = doc.select(&selector).next() {
             let text = el.text().collect::<Vec<_>>().join(" ");
@@ -235,7 +243,10 @@ mod tests {
         assert_eq!(p.r#abstract, "Some abstract.");
         assert_eq!(p.authors, vec!["Ann Lee", "Bo Chen"]);
         assert_eq!(p.url, "https://openreview.net/forum?id=abc");
-        assert_eq!(p.pdf_url.as_deref(), Some("https://openreview.net/pdf?id=abc"));
+        assert_eq!(
+            p.pdf_url.as_deref(),
+            Some("https://openreview.net/pdf?id=abc")
+        );
         assert_eq!(p.categories, vec!["Conference", "Accept (Poster)"]);
         assert_eq!(p.id, compute_id("A Paper"));
     }
@@ -243,7 +254,10 @@ mod tests {
     #[test]
     fn keeps_papers_without_abstract_and_builds_site_url() {
         let papers = parse_papers(SAMPLE, "https://iclr.cc", "iclr", 2026).unwrap();
-        let p = papers.iter().find(|p| p.title == "No Abstract Paper").unwrap();
+        let p = papers
+            .iter()
+            .find(|p| p.title == "No Abstract Paper")
+            .unwrap();
         assert!(p.r#abstract.is_empty());
         assert_eq!(p.url, "https://iclr.cc/virtual/2026/poster/4");
         assert_eq!(p.pdf_url, None);
@@ -252,7 +266,10 @@ mod tests {
     #[test]
     fn keeps_site_url() {
         let entries = parse_entries(SAMPLE, "https://iclr.cc", "iclr", 2026).unwrap();
-        let e = entries.iter().find(|e| e.paper.title == "No Abstract Paper").unwrap();
+        let e = entries
+            .iter()
+            .find(|e| e.paper.title == "No Abstract Paper")
+            .unwrap();
         assert_eq!(e.site_url, "https://iclr.cc/virtual/2026/poster/4");
     }
 
@@ -263,7 +280,9 @@ mod tests {
             <div class="abstract-text-inner"><p>Reinforcement learning from human feedback (RLHF) with proximal policy
             optimization is widely used but often yields less diverse outputs.</p></div></div></div></div>"#;
         let text = parse_site_abstract(html).unwrap();
-        assert!(text.starts_with("Reinforcement learning from human feedback (RLHF) with proximal policy optimization"));
+        assert!(text.starts_with(
+            "Reinforcement learning from human feedback (RLHF) with proximal policy optimization"
+        ));
         assert!(parse_site_abstract("<html><body>nothing</body></html>").is_none());
     }
 

@@ -325,9 +325,15 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
         )),
         // The Web Conference (DBLP)．本会議録だけに絞る (Companion の巻を除く)
         "www" => Ok(Arc::new(
-            crate::scraper::dblp::DblpScraper::new("www", "The Web Conference (WWW)", "www", 1994, current_year())
-                .with_interval(interval)
-                .with_main_proceedings_only(),
+            crate::scraper::dblp::DblpScraper::new(
+                "www",
+                "The Web Conference (WWW)",
+                "www",
+                1994,
+                current_year(),
+            )
+            .with_interval(interval)
+            .with_main_proceedings_only(),
         )),
         // ICWSM (DBLP)
         "icwsm" => Ok(Arc::new(
@@ -601,7 +607,10 @@ mod tests {
 
     #[test]
     fn conference_ids_are_unique() {
-        let ids: Vec<&str> = list_conferences().into_iter().map(|(id, _, _)| id).collect();
+        let ids: Vec<&str> = list_conferences()
+            .into_iter()
+            .map(|(id, _, _)| id)
+            .collect();
         let unique: HashSet<&str> = ids.iter().copied().collect();
         assert_eq!(ids.len(), unique.len(), "duplicate id in {:?}", ids);
     }
@@ -693,7 +702,13 @@ mod tests {
     const ADDED_2026_11_30: [(&str, &str, &str, &str, u16); 4] = [
         ("cscw", "CSCW", "HCI", "dblp", 1986),
         ("tse", "IEEE TSE", "Software Engineering", "crossref", 1975),
-        ("tosem", "ACM TOSEM", "Software Engineering", "crossref", 1992),
+        (
+            "tosem",
+            "ACM TOSEM",
+            "Software Engineering",
+            "crossref",
+            1992,
+        ),
         (
             "emse",
             "Empirical Software Engineering (EMSE)",

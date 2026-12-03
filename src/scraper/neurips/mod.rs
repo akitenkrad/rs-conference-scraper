@@ -110,7 +110,12 @@ impl ConferenceScraper for NeurIpsScraper {
         client: &reqwest::Client,
         entry: &PaperListEntry,
     ) -> Result<Paper> {
-        if let Some(paper) = self.miniconf_cache.read().await.get(&compute_id(&entry.title)) {
+        if let Some(paper) = self
+            .miniconf_cache
+            .read()
+            .await
+            .get(&compute_id(&entry.title))
+        {
             return Ok(paper.clone());
         }
         let year = extract_year_from_url(&entry.detail_url).unwrap_or(0);
@@ -124,12 +129,11 @@ impl ConferenceScraper for NeurIpsScraper {
 
 /// 予稿集サイトの一覧に本会議 (Conference トラック) の論文があるか
 fn has_main_track(entries: &[PaperListEntry]) -> bool {
-    entries
-        .iter()
-        .any(|e| e.track.as_deref() == Some("Conference") && e.detail_url.contains("-Abstract-Conference"))
-        || entries
-            .iter()
-            .any(|e| e.track.as_deref() == Some("Conference") && e.detail_url.ends_with("-Abstract.html"))
+    entries.iter().any(|e| {
+        e.track.as_deref() == Some("Conference") && e.detail_url.contains("-Abstract-Conference")
+    }) || entries.iter().any(|e| {
+        e.track.as_deref() == Some("Conference") && e.detail_url.ends_with("-Abstract.html")
+    })
 }
 
 fn extract_year_from_url(url: &str) -> Option<u16> {
@@ -164,11 +168,20 @@ mod tests {
     fn test_has_main_track() {
         let base = "https://papers.neurips.cc/paper_files/paper";
         // 2025 年の予稿集サイトは Creative AI だけ (list.rs は Datasets 以外を Conference と見なす)
-        let creative_only = vec![entry(&format!("{base}/2025/hash/a-Abstract-Creative_AI_Track.html"), "Conference")];
+        let creative_only = vec![entry(
+            &format!("{base}/2025/hash/a-Abstract-Creative_AI_Track.html"),
+            "Conference",
+        )];
         assert!(!has_main_track(&creative_only));
-        let main = vec![entry(&format!("{base}/2024/hash/b-Abstract-Conference.html"), "Conference")];
+        let main = vec![entry(
+            &format!("{base}/2024/hash/b-Abstract-Conference.html"),
+            "Conference",
+        )];
         assert!(has_main_track(&main));
-        let old = vec![entry(&format!("{base}/2019/hash/c-Abstract.html"), "Conference")];
+        let old = vec![entry(
+            &format!("{base}/2019/hash/c-Abstract.html"),
+            "Conference",
+        )];
         assert!(has_main_track(&old));
         assert!(!has_main_track(&[]));
     }
