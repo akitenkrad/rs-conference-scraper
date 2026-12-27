@@ -10,9 +10,22 @@ use std::time::Duration;
 use tokio::sync::RwLock;
 
 use crate::conference::ConferenceScraper;
+use crate::scraper::crossref::api::WorkType;
 use crate::types::{Paper, PaperListEntry, compute_id};
 
 const DEFAULT_INTERVAL: Duration = Duration::from_millis(1000);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum CrossrefFallback {
+    Proceedings {
+        formal_name: String,
+        work_type: WorkType,
+    },
+    Issn {
+        issn: String,
+        issue: Option<String>,
+    },
+}
 
 /// DBLP を利用した会議スクレイパー
 ///
@@ -29,6 +42,9 @@ pub struct DblpScraper {
     main_proceedings_filter: sparql::MainProceedingsFilter,
     /// 設定されていれば，ePrint（この base URL）の OAI-PMH とタイトルで照合してアブストラクトを補う
     eprint_abstracts: Option<String>,
+    crossref_fallback: Option<CrossrefFallback>,
+    crossref_api_url: String,
+    crossref_http: reqwest::Client,
     paper_cache: Arc<RwLock<HashMap<String, Paper>>>,
     cached_years: Arc<RwLock<Option<HashSet<u16>>>>,
 }
@@ -51,6 +67,9 @@ impl DblpScraper {
             main_proceedings_only: false,
             main_proceedings_filter: sparql::MainProceedingsFilter::default(),
             eprint_abstracts: None,
+            crossref_fallback: None,
+            crossref_api_url: crate::scraper::crossref::api::CROSSREF_API_URL.to_string(),
+            crossref_http: crate::scraper::crossref::build_client(),
             paper_cache: Arc::new(RwLock::new(HashMap::new())),
             cached_years: Arc::new(RwLock::new(None)),
         }
@@ -64,6 +83,26 @@ impl DblpScraper {
     /// アブストラクトを ePrint で補う（IACR の会議向け．MYTASK-3420）
     pub fn with_eprint_abstracts(mut self, eprint_base_url: &str) -> Self {
         self.eprint_abstracts = Some(eprint_base_url.to_string());
+        self
+    }
+
+    pub fn with_crossref_proceedings_fallback(
+        mut self,
+        formal_name: &str,
+        work_type: WorkType,
+    ) -> Self {
+        self.crossref_fallback = Some(CrossrefFallback::Proceedings {
+            formal_name: formal_name.to_string(),
+            work_type,
+        });
+        self
+    }
+
+    pub fn with_crossref_issn_fallback(mut self, issn: &str, issue: Option<&str>) -> Self {
+        self.crossref_fallback = Some(CrossrefFallback::Issn {
+            issn: issn.to_string(),
+            issue: issue.map(ToString::to_string),
+        });
         self
     }
 
@@ -141,9 +180,48 @@ impl DblpScraper {
     }
 
     #[cfg(test)]
-    fn with_sparql_endpoint(mut self, endpoint: &str) -> Self {
+    pub(crate) fn with_sparql_endpoint(mut self, endpoint: &str) -> Self {
         self.sparql_endpoint = endpoint.to_string();
         self
+    }
+
+    #[cfg(test)]
+    fn with_crossref_api_url(mut self, base_url: &str) -> Self {
+        self.crossref_api_url = base_url.to_string();
+        self
+    }
+
+    async fn load_crossref_fallback(&self, year: u16) -> Result<Vec<Paper>> {
+        match self.crossref_fallback.as_ref() {
+            Some(CrossrefFallback::Proceedings {
+                formal_name,
+                work_type,
+            }) => {
+                crate::scraper::crossref::api::fetch_proceedings_for_year_at(
+                    &self.crossref_http,
+                    &self.crossref_api_url,
+                    &self.conf_id,
+                    formal_name,
+                    *work_type,
+                    year,
+                    self.interval,
+                )
+                .await
+            }
+            Some(CrossrefFallback::Issn { issn, issue }) => {
+                crate::scraper::crossref::api::fetch_issn_fallback_for_year_at(
+                    &self.crossref_http,
+                    &self.crossref_api_url,
+                    &self.conf_id,
+                    issn,
+                    issue.as_deref(),
+                    year,
+                    self.interval,
+                )
+                .await
+            }
+            None => Ok(Vec::new()),
+        }
     }
 
     /// 指定年の論文を DBLP から取得する．SPARQL → Search API → XML の順に試し，
@@ -228,6 +306,18 @@ impl DblpScraper {
         }
 
         let mut papers = self.load_year(client, year).await?;
+        if papers.is_empty()
+            && self.crossref_fallback.is_some()
+            && year >= crate::conference::current_year().saturating_sub(1)
+        {
+            papers = self.load_crossref_fallback(year).await?;
+            tracing::info!(
+                conference = %self.conf_id,
+                year,
+                count = papers.len(),
+                "used Crossref fallback after DBLP returned no papers"
+            );
+        }
         self.fill_abstracts(client, &mut papers).await?;
 
         let mut cache = self.paper_cache.write().await;
@@ -259,6 +349,20 @@ impl ConferenceScraper for DblpScraper {
 
     fn details_are_local(&self) -> bool {
         true
+    }
+
+    #[cfg(test)]
+    fn crossref_fallback_for_test(&self) -> Option<String> {
+        match self.crossref_fallback.as_ref()? {
+            CrossrefFallback::Proceedings {
+                formal_name,
+                work_type,
+            } => Some(format!("{}:{}", work_type.as_str(), formal_name)),
+            CrossrefFallback::Issn { issn, issue } => Some(match issue {
+                Some(issue) => format!("issn:{issn}:{issue}"),
+                None => format!("issn:{issn}"),
+            }),
+        }
     }
 
     async fn fetch_years(&self, _client: &reqwest::Client) -> Result<Vec<u16>> {
@@ -584,6 +688,182 @@ mod tests {
             .unwrap();
         assert_eq!(paper.url, "https://doi.org/10.1/x");
         assert_eq!(paper.year, 2026);
+    }
+
+    fn empty_sparql() -> &'static str {
+        r#"{"head":{"vars":["paper","title"]},
+            "results":{"bindings":[]},"meta":{"result-size-total":0}}"#
+    }
+
+    fn crossref_proceedings(year: u16) -> String {
+        format!(
+            r#"{{"message":{{"items":[{{
+                "DOI":"10.1145/FALLBACK.A",
+                "type":"proceedings-article",
+                "title":["Fallback Paper"],
+                "container-title":["Proceedings of the {year} ACM Internet Measurement Conference"],
+                "published":{{"date-parts":[[{year}]]}}
+            }}]}}}}"#
+        )
+    }
+
+    #[tokio::test]
+    async fn recent_empty_dblp_uses_crossref_fallback_without_mailto() {
+        use crate::scraper::crossref::api::WorkType;
+        use wiremock::matchers::{header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/sparql"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(empty_sparql()))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let year = crate::conference::current_year().saturating_sub(1);
+        Mock::given(method("GET"))
+            .and(path("/works"))
+            .and(header("user-agent", "conf-scraper/0.1"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(crossref_proceedings(year)))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let scraper = DblpScraper::new("imc", "IMC", "imc", 2001, year)
+            .with_interval(Duration::ZERO)
+            .with_main_proceedings_only()
+            .with_crossref_proceedings_fallback(
+                "ACM Internet Measurement Conference",
+                WorkType::ProceedingsArticle,
+            )
+            .with_sparql_endpoint(&format!("{}/sparql", server.uri()))
+            .with_crossref_api_url(&server.uri());
+        let client = reqwest::Client::new();
+        let entries = scraper.fetch_paper_list(&client, year).await.unwrap();
+        assert_eq!(entries.len(), 1);
+        let paper = scraper
+            .fetch_paper_detail(&client, &entries[0])
+            .await
+            .unwrap();
+        assert_eq!(paper.year, year);
+        assert_eq!(paper.url, "https://doi.org/10.1145/fallback.a");
+
+        let requests = server.received_requests().await.unwrap();
+        let crossref_request = requests
+            .iter()
+            .find(|request| request.url.path() == "/works")
+            .unwrap();
+        assert!(!crossref_request.url.as_str().contains("mailto"));
+        assert!(crossref_request.headers.iter().all(|(name, value)| {
+            !name.as_str().eq_ignore_ascii_case("mailto")
+                && !value
+                    .to_str()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+                    .contains("mailto")
+        }));
+    }
+
+    #[tokio::test]
+    async fn dblp_nonempty_failure_and_old_year_do_not_call_crossref() {
+        use crate::scraper::crossref::api::WorkType;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let current = crate::conference::current_year();
+        for (name, status, body, year, should_error) in [
+            (
+                "nonempty",
+                200,
+                r#"{"head":{"vars":["paper","title"]},"results":{"bindings":[
+                    {"paper":{"type":"uri","value":"https://dblp.org/rec/conf/imc/A"},
+                     "title":{"type":"literal","value":"DBLP Paper."}}
+                ]},"meta":{"result-size-total":1}}"#,
+                current,
+                false,
+            ),
+            ("failure", 400, "bad request", current, true),
+            ("old", 200, empty_sparql(), current.saturating_sub(2), false),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/sparql"))
+                .respond_with(ResponseTemplate::new(status).set_body_string(body))
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/works"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_string(crossref_proceedings(year)),
+                )
+                .expect(0)
+                .mount(&server)
+                .await;
+
+            let scraper = DblpScraper::new("imc", "IMC", "imc", 2001, current)
+                .with_interval(Duration::ZERO)
+                .with_main_proceedings_only()
+                .with_crossref_proceedings_fallback(
+                    "ACM Internet Measurement Conference",
+                    WorkType::ProceedingsArticle,
+                )
+                .with_sparql_endpoint(&format!("{}/sparql", server.uri()))
+                .with_crossref_api_url(&server.uri());
+            let result = scraper
+                .fetch_paper_list(&reqwest::Client::new(), year)
+                .await;
+            assert_eq!(result.is_err(), should_error, "{name}: {result:?}");
+            if name == "nonempty" {
+                assert_eq!(result.unwrap()[0].title, "DBLP Paper");
+            } else if name == "old" {
+                assert!(result.unwrap().is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_or_failed_crossref_fallback_is_not_partial_success() {
+        use crate::scraper::crossref::api::WorkType;
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let year = crate::conference::current_year();
+        for (status, body, should_error) in [
+            (200, r#"{"message":{"items":[]}}"#, false),
+            (400, "bad request", true),
+        ] {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/sparql"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(empty_sparql()))
+                .expect(1)
+                .mount(&server)
+                .await;
+            Mock::given(method("GET"))
+                .and(path("/works"))
+                .respond_with(ResponseTemplate::new(status).set_body_string(body))
+                .expect(1)
+                .mount(&server)
+                .await;
+
+            let scraper = DblpScraper::new("imc", "IMC", "imc", 2001, year)
+                .with_interval(Duration::ZERO)
+                .with_main_proceedings_only()
+                .with_crossref_proceedings_fallback(
+                    "ACM Internet Measurement Conference",
+                    WorkType::ProceedingsArticle,
+                )
+                .with_sparql_endpoint(&format!("{}/sparql", server.uri()))
+                .with_crossref_api_url(&server.uri());
+            let result = scraper
+                .fetch_paper_list(&reqwest::Client::new(), year)
+                .await;
+            assert_eq!(result.is_err(), should_error, "{result:?}");
+            if !should_error {
+                assert!(result.unwrap().is_empty());
+            }
+        }
     }
 
     fn two_paper_sparql() -> &'static str {

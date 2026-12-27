@@ -34,6 +34,9 @@ fn parse_years(html: &str) -> Result<Vec<u16>> {
 
     years.sort();
     years.dedup();
+    if let Some(latest) = years.last().copied() {
+        years.extend(latest.saturating_add(1)..=crate::conference::current_year());
+    }
     Ok(years)
 }
 
@@ -54,7 +57,9 @@ mod tests {
         </body></html>
         "#;
         let years = parse_years(html).unwrap();
-        assert_eq!(years, vec![2021, 2022, 2023]);
+        let mut expected = vec![2021, 2022, 2023];
+        expected.extend(2024..=crate::conference::current_year());
+        assert_eq!(years, expected);
     }
 
     #[test]
@@ -82,7 +87,9 @@ mod tests {
         </body></html>
         "#;
         let years = parse_years(html).unwrap();
-        assert_eq!(years, vec![1987, 1988, 2000, 2010, 2023, 2024]);
+        let mut expected = vec![1987, 1988, 2000, 2010, 2023, 2024];
+        expected.extend(2025..=crate::conference::current_year());
+        assert_eq!(years, expected);
         assert!(!years.contains(&2021)); // datasets-benchmarks link is excluded
     }
 }

@@ -94,7 +94,16 @@ pub(crate) async fn fetch_with_sleep_optional_404(
     url: &str,
     interval: Duration,
 ) -> Result<Option<String>> {
-    match fetch_with_sleep(client, url, interval).await {
+    fetch_with_policy_optional_404(client, url, interval, &RetryPolicy::standard(3)).await
+}
+
+pub(crate) async fn fetch_with_policy_optional_404(
+    client: &reqwest::Client,
+    url: &str,
+    interval: Duration,
+    policy: &RetryPolicy,
+) -> Result<Option<String>> {
+    match fetch_with_policy(client, url, interval, policy).await {
         Ok(body) => Ok(Some(body)),
         Err(error)
             if error

@@ -3,7 +3,7 @@ use scraper::{Html, Selector};
 use std::collections::HashSet;
 use std::time::Duration;
 
-use crate::scraper::fetch_with_sleep;
+use crate::scraper::fetch_with_sleep_optional_404;
 use crate::types::PaperListEntry;
 
 pub async fn fetch_paper_list(
@@ -13,7 +13,9 @@ pub async fn fetch_paper_list(
     interval: Duration,
 ) -> Result<Vec<PaperListEntry>> {
     let url = format!("{}/paper_files/paper/{}", base_url, year);
-    let html = fetch_with_sleep(client, &url, interval).await?;
+    let Some(html) = fetch_with_sleep_optional_404(client, &url, interval).await? else {
+        return Ok(Vec::new());
+    };
     parse_paper_list(&html, base_url)
 }
 

@@ -12,7 +12,7 @@ use crate::cache::CacheDb;
 use crate::cli::{SyncArgs, parse_year_range};
 use crate::conference;
 use crate::scraper::build_http_client;
-use crate::types::{Paper, PaperListEntry, compute_id};
+use crate::types::{Paper, PaperListEntry, compute_id, publication_url_key};
 
 pub mod progress;
 
@@ -149,34 +149,68 @@ fn recheck_completed_year(year: u16, current_year: u16) -> bool {
     year.saturating_add(1) >= current_year
 }
 
-/// DOI の URL（`https://doi.org/…`）なら，照合に使うキー（小文字）を返す．
-///
-/// DOI の形でない URL（空，会議の頁，プログラムの頁など）は照合に使わない．
-/// 複数の論文が同じ頁を指す取得元があるため．
-fn doi_url_key(url: &str) -> Option<String> {
-    let key = url.trim().to_lowercase();
-    key.starts_with("https://doi.org/").then_some(key)
+#[derive(Debug, PartialEq, Eq)]
+struct YearSelection {
+    years: Vec<u16>,
+    missing_recent: Vec<u16>,
 }
 
-/// まだ保存していない論文か．題 ID が同じ年に既にあるか，DOI が同じ会議の
+/// スクレイパーが提示した年と `--year` から，実際の対象年と直近年の欠落を選ぶ．
+fn select_target_years(
+    offered: &[u16],
+    requested_range: Option<&str>,
+    current_year: u16,
+) -> Result<YearSelection> {
+    let Some(requested_range) = requested_range else {
+        return Ok(YearSelection {
+            years: offered.to_vec(),
+            missing_recent: Vec::new(),
+        });
+    };
+
+    let requested = parse_year_range(requested_range)?;
+    let requested_set: HashSet<u16> = requested.iter().copied().collect();
+    let offered_set: HashSet<u16> = offered.iter().copied().collect();
+    let previous_year = current_year.saturating_sub(1);
+    let missing_recent = requested
+        .into_iter()
+        .filter(|year| {
+            (*year == current_year || *year == previous_year) && !offered_set.contains(year)
+        })
+        .collect();
+    let years = offered
+        .iter()
+        .copied()
+        .filter(|year| requested_set.contains(year))
+        .collect();
+    Ok(YearSelection {
+        years,
+        missing_recent,
+    })
+}
+
+/// まだ保存していない論文か．題 ID が同じ年に既にあるか，一意な論文 URL が同じ会議の
 /// どこかの年に既にあれば保存済みとみなす（取得元を替えて題の表記が変わっても二重に入れない．MYTASK-3730）．
 fn is_pending(
     entry: &PaperListEntry,
     fetched_ids: &HashSet<String>,
-    known_dois: &HashSet<String>,
+    known_url_keys: &HashSet<String>,
 ) -> bool {
     if fetched_ids.contains(&compute_id(&entry.title)) {
         return false;
     }
-    !doi_url_key(&entry.detail_url).is_some_and(|key| known_dois.contains(&key))
+    !publication_url_key(&entry.detail_url).is_some_and(|key| known_url_keys.contains(&key))
 }
 
-/// 保存する直前に，DOI が既にある論文を除く．残した論文の DOI は `known_dois` に足す
+/// 保存する直前に，一意な論文 URL が既にある論文を除く．残した論文のキーは集合に足す
 /// （同じバッチの中の重複も除くため）．除いた件数を返す．
-fn drop_known_dois(papers: &mut Vec<Paper>, known_dois: &mut HashSet<String>) -> usize {
+fn drop_known_publication_urls(
+    papers: &mut Vec<Paper>,
+    known_url_keys: &mut HashSet<String>,
+) -> usize {
     let before = papers.len();
-    papers.retain(|p| match doi_url_key(&p.url) {
-        Some(key) => known_dois.insert(key),
+    papers.retain(|p| match publication_url_key(&p.url) {
+        Some(key) => known_url_keys.insert(key),
         None => true,
     });
     before - papers.len()
@@ -205,19 +239,21 @@ async fn run_sync_single(
 
     // Get available years
     let all_years = scraper.fetch_years(&client).await?;
-    let years = if let Some(ref year_str) = config.year {
-        let requested = parse_year_range(year_str)?;
-        all_years
-            .into_iter()
-            .filter(|y| requested.contains(y))
-            .collect::<Vec<_>>()
-    } else {
-        all_years
-    };
+    let selection = select_target_years(
+        &all_years,
+        config.year.as_deref(),
+        conference::current_year(),
+    )?;
+    let years = selection.years;
 
     tracing::info!("[{}] Target years: {:?}", scraper.name(), years);
 
     let mut progress = SyncProgress::with_shared(multi, scraper.name());
+    for year in selection.missing_recent {
+        progress.warn(&format!(
+            "Requested year {year} is not offered by the scraper, skipping"
+        ));
+    }
     progress.start_years(years.len() as u64);
 
     // 取りこぼした年（一覧を取れなかった年・論文の取得に失敗した年）．最後にまとめて失敗として返す
@@ -265,12 +301,12 @@ async fn run_sync_single(
             continue;
         }
 
-        // Filter out already fetched papers (same title ID in this year, or same DOI in this conference)
+        // 同年の題 ID または同じ会議の一意な論文 URL が保存済みの論文を除く
         let fetched_ids = db.fetched_ids(scraper.id(), *year)?;
-        let mut known_dois = db.doi_urls(scraper.id())?;
+        let mut known_url_keys = db.publication_url_keys(scraper.id())?;
         let pending: Vec<_> = paper_entries
             .into_iter()
-            .filter(|e| is_pending(e, &fetched_ids, &known_dois))
+            .filter(|e| is_pending(e, &fetched_ids, &known_url_keys))
             .collect();
 
         progress.log(&format!(
@@ -344,10 +380,10 @@ async fn run_sync_single(
             }
             failed_papers += errors.len();
 
-            let duplicates = drop_known_dois(&mut buffer, &mut known_dois);
+            let duplicates = drop_known_publication_urls(&mut buffer, &mut known_url_keys);
             if duplicates > 0 {
                 progress.log(&format!(
-                    "Year {}: skipped {} papers whose DOI is already cached",
+                    "Year {}: skipped {} papers whose publication URL is already cached",
                     year, duplicates
                 ));
             }
@@ -455,25 +491,25 @@ mod tests {
     fn same_doi_with_different_title_is_not_pending() {
         // 既存の行 (OpenAlex 由来) は `&amp;` と `<i>` を持ち，Crossref 側は正規化した題で来る
         let fetched_ids = set(&[&compute_id("Catch &amp; <i>Heal</i>")]);
-        let known_dois = set(&["https://doi.org/10.1177/abc"]);
+        let known_urls = set(&["https://doi.org/10.1177/abc"]);
         let e = entry("Catch & Heal", "https://doi.org/10.1177/ABC");
-        assert!(!is_pending(&e, &fetched_ids, &known_dois));
+        assert!(!is_pending(&e, &fetched_ids, &known_urls));
 
         let mut papers = vec![Paper {
             url: "https://doi.org/10.1177/ABC".to_string(),
             title: "Catch & Heal".to_string(),
             ..sample_paper(2026)
         }];
-        let mut known = known_dois.clone();
-        assert_eq!(drop_known_dois(&mut papers, &mut known), 1);
+        let mut known = known_urls.clone();
+        assert_eq!(drop_known_publication_urls(&mut papers, &mut known), 1);
         assert!(papers.is_empty());
     }
 
     #[test]
     fn new_doi_is_pending_and_duplicates_in_one_batch_are_dropped() {
-        let known_dois = set(&["https://doi.org/10.1177/abc"]);
+        let known_urls = set(&["https://doi.org/10.1177/abc"]);
         let e = entry("New Paper", "https://doi.org/10.1177/new");
-        assert!(is_pending(&e, &HashSet::new(), &known_dois));
+        assert!(is_pending(&e, &HashSet::new(), &known_urls));
 
         let paper = |title: &str, url: &str| Paper {
             title: title.to_string(),
@@ -484,21 +520,71 @@ mod tests {
             paper("New Paper", "https://doi.org/10.1177/new"),
             paper("New paper (again)", "https://doi.org/10.1177/NEW"),
         ];
-        let mut known = known_dois.clone();
-        assert_eq!(drop_known_dois(&mut papers, &mut known), 1);
+        let mut known = known_urls.clone();
+        assert_eq!(drop_known_publication_urls(&mut papers, &mut known), 1);
         assert_eq!(papers.len(), 1);
         assert_eq!(papers[0].title, "New Paper");
     }
 
     #[test]
-    fn papers_without_doi_url_are_judged_by_title_id_only() {
+    fn same_openreview_id_with_different_title_is_not_pending() {
+        let known_urls = set(&["openreview:AbC_123"]);
+
+        assert!(!is_pending(
+            &entry(
+                "Title from MiniConf",
+                "https://openreview.net/forum?id=AbC_123&noteId=reply-1"
+            ),
+            &HashSet::new(),
+            &known_urls
+        ));
+        assert!(is_pending(
+            &entry(
+                "A genuinely different paper",
+                "https://openreview.net/forum?id=abc_123"
+            ),
+            &HashSet::new(),
+            &known_urls
+        ));
+    }
+
+    #[test]
+    fn duplicate_openreview_ids_in_one_batch_are_dropped_case_sensitively() {
+        let paper = |title: &str, url: &str| Paper {
+            title: title.to_string(),
+            url: url.to_string(),
+            ..sample_paper(2026)
+        };
+        let mut papers = vec![
+            paper("First title", "https://openreview.net/forum?id=AbC_123"),
+            paper(
+                "Different title",
+                "https://openreview.net/forum?id=AbC_123&noteId=reply-1",
+            ),
+            paper(
+                "Case-distinct ID",
+                "https://openreview.net/forum?id=abc_123",
+            ),
+        ];
+
+        assert_eq!(
+            drop_known_publication_urls(&mut papers, &mut HashSet::new()),
+            1
+        );
+        assert_eq!(papers.len(), 2);
+        assert_eq!(papers[0].title, "First title");
+        assert_eq!(papers[1].title, "Case-distinct ID");
+    }
+
+    #[test]
+    fn papers_without_unique_publication_url_are_judged_by_title_id_only() {
         let fetched_ids = set(&[&compute_id("Known Title")]);
-        let known_dois = set(&["https://doi.org/10.1/x"]);
+        let known_urls = set(&["https://doi.org/10.1/x"]);
         let known = entry("Known Title", "");
         let other = entry("Other Title", "");
-        assert!(!is_pending(&known, &fetched_ids, &known_dois));
-        assert!(is_pending(&other, &fetched_ids, &known_dois));
-        // DOI の形でない url (会議の頁など) は照合に使わない
+        assert!(!is_pending(&known, &fetched_ids, &known_urls));
+        assert!(is_pending(&other, &fetched_ids, &known_urls));
+        // 論文を一意に指さない URL（会議の頁など）は照合に使わない
         assert!(is_pending(
             &entry("Other Title", "https://example.com/program"),
             &fetched_ids,
@@ -515,8 +601,8 @@ mod tests {
                 ..sample_paper(2026)
             },
         ];
-        let mut known = known_dois.clone();
-        assert_eq!(drop_known_dois(&mut papers, &mut known), 0);
+        let mut known = known_urls.clone();
+        assert_eq!(drop_known_publication_urls(&mut papers, &mut known), 0);
         assert_eq!(papers.len(), 2);
     }
 
@@ -553,5 +639,23 @@ mod tests {
         assert!(err.starts_with("ePrint: 2 year(s) incomplete"), "{}", err);
         assert!(err.contains("2008 (paper list: HTTP 429)"), "{}", err);
         assert!(err.contains("2009 (3 of 500 papers failed)"), "{}", err);
+    }
+
+    #[test]
+    fn selecting_requested_years_reports_only_missing_recent_years() {
+        let selection = select_target_years(&[2022, 2024], Some("2022-2026"), 2026).unwrap();
+        assert_eq!(selection.years, vec![2022, 2024]);
+        assert_eq!(selection.missing_recent, vec![2025, 2026]);
+
+        let old_only = select_target_years(&[2024], Some("2022-2024"), 2026).unwrap();
+        assert_eq!(old_only.years, vec![2024]);
+        assert!(old_only.missing_recent.is_empty());
+    }
+
+    #[test]
+    fn selecting_without_year_filter_keeps_scraper_years() {
+        let selection = select_target_years(&[2024, 2026], None, 2026).unwrap();
+        assert_eq!(selection.years, vec![2024, 2026]);
+        assert!(selection.missing_recent.is_empty());
     }
 }

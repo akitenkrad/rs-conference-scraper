@@ -3,6 +3,7 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 use async_trait::async_trait;
 
+use crate::scraper::crossref::api::WorkType;
 use crate::types::{Paper, PaperListEntry};
 
 /// 年の上限として使う「今年」（ローカル時刻）．
@@ -39,6 +40,11 @@ pub trait ConferenceScraper: Send + Sync {
     /// true なら sync は論文ごとの取得間隔の待ちを飛ばす（一覧の取得では従来どおり待つ）．
     fn details_are_local(&self) -> bool {
         false
+    }
+
+    #[cfg(test)]
+    fn crossref_fallback_for_test(&self) -> Option<String> {
+        None
     }
 }
 
@@ -234,11 +240,19 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
         )),
         "ccs" => Ok(Arc::new(
             crate::scraper::dblp::DblpScraper::new("ccs", "CCS", "ccs", 1994, current_year())
-                .with_interval(interval),
+                .with_interval(interval)
+                .with_crossref_proceedings_fallback(
+                    "ACM SIGSAC Conference on Computer and Communications Security",
+                    WorkType::ProceedingsArticle,
+                ),
         )),
         "wsc" => Ok(Arc::new(
             crate::scraper::dblp::DblpScraper::new("wsc", "WSC", "wsc", 1968, current_year())
-                .with_interval(interval),
+                .with_interval(interval)
+                .with_crossref_proceedings_fallback(
+                    "Winter Simulation Conference",
+                    WorkType::ProceedingsArticle,
+                ),
         )),
         // IEEE conferences (DBLP)
         "infocom" => Ok(Arc::new(
@@ -259,7 +273,11 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
                 2001,
                 current_year(),
             )
-            .with_interval(interval),
+            .with_interval(interval)
+            .with_crossref_proceedings_fallback(
+                "International Conference on Data Mining",
+                WorkType::ProceedingsArticle,
+            ),
         )),
         "cns" => Ok(Arc::new(
             crate::scraper::dblp::DblpScraper::new("cns", "IEEE CNS", "cns", 2013, current_year())
@@ -292,11 +310,19 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
         )),
         "dimva" => Ok(Arc::new(
             crate::scraper::dblp::DblpScraper::new("dimva", "DIMVA", "dimva", 2004, current_year())
-                .with_interval(interval),
+                .with_interval(interval)
+                .with_crossref_proceedings_fallback(
+                    "Detection of Intrusions and Malware, and Vulnerability Assessment",
+                    WorkType::BookChapter,
+                ),
         )),
         "acsac" => Ok(Arc::new(
             crate::scraper::dblp::DblpScraper::new("acsac", "ACSAC", "acsac", 1985, current_year())
-                .with_interval(interval),
+                .with_interval(interval)
+                .with_crossref_proceedings_fallback(
+                    "Annual Computer Security Applications Conference",
+                    WorkType::ProceedingsArticle,
+                ),
         )),
         // セキュリティの経済学．DBLP に新しい回が無いので公式サイトのプログラムの頁から取る
         "weis" => Ok(Arc::new(
@@ -339,7 +365,8 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
         "icwsm" => Ok(Arc::new(
             crate::scraper::dblp::DblpScraper::new("icwsm", "ICWSM", "icwsm", 2007, current_year())
                 .with_interval(interval)
-                .with_main_proceedings_only(),
+                .with_main_proceedings_only()
+                .with_crossref_issn_fallback("2334-0770", None),
         )),
         // AAAI (DBLP)．本会議録だけに絞る (併催のシンポジウムなどを除く)
         "aaai" => Ok(Arc::new(
@@ -390,14 +417,19 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
         "ase" => Ok(Arc::new(
             crate::scraper::dblp::DblpScraper::new("ase", "ASE", "kbse", 1991, current_year())
                 .with_interval(interval)
-                .with_main_proceedings_only(),
+                .with_main_proceedings_only()
+                .with_crossref_proceedings_fallback(
+                    "International Conference on Automated Software Engineering",
+                    WorkType::ProceedingsArticle,
+                ),
         )),
         // ISSTA．2025 年から PACMSE 誌に載るので，それも含める
         "issta" => Ok(Arc::new(
             crate::scraper::dblp::DblpScraper::new("issta", "ISSTA", "issta", 1989, current_year())
                 .with_interval(interval)
                 .with_main_proceedings_only()
-                .with_pacmse_articles(),
+                .with_pacmse_articles()
+                .with_crossref_issn_fallback("2994-970X", Some("ISSTA")),
         )),
         "msr" => Ok(Arc::new(
             crate::scraper::dblp::DblpScraper::new("msr", "MSR", "msr", 2004, current_year())
@@ -481,7 +513,11 @@ pub fn get_scraper(id: &str, interval: std::time::Duration) -> Result<Arc<dyn Co
         )),
         "imc" => Ok(Arc::new(
             crate::scraper::dblp::DblpScraper::new("imc", "IMC", "imc", 2001, current_year())
-                .with_interval(interval),
+                .with_interval(interval)
+                .with_crossref_proceedings_fallback(
+                    "ACM Internet Measurement Conference",
+                    WorkType::ProceedingsArticle,
+                ),
         )),
         "eprint" => Ok(Arc::new(
             crate::scraper::eprint::EprintScraper::new().with_interval(interval),
@@ -753,5 +789,52 @@ mod tests {
         assert!(!has_arxiv_preprints("mnsc"));
         assert!(!has_arxiv_preprints("risa"));
         assert!(!has_arxiv_preprints("jcybersec"));
+    }
+
+    #[test]
+    fn crossref_fallback_is_configured_only_for_the_requested_dblp_venues() {
+        let expected = [
+            (
+                "ccs",
+                "proceedings-article:ACM SIGSAC Conference on Computer and Communications Security",
+            ),
+            (
+                "imc",
+                "proceedings-article:ACM Internet Measurement Conference",
+            ),
+            (
+                "ase",
+                "proceedings-article:International Conference on Automated Software Engineering",
+            ),
+            (
+                "icdm",
+                "proceedings-article:International Conference on Data Mining",
+            ),
+            (
+                "acsac",
+                "proceedings-article:Annual Computer Security Applications Conference",
+            ),
+            ("wsc", "proceedings-article:Winter Simulation Conference"),
+            (
+                "dimva",
+                "book-chapter:Detection of Intrusions and Malware, and Vulnerability Assessment",
+            ),
+            ("icwsm", "issn:2334-0770"),
+            ("issta", "issn:2994-970X:ISSTA"),
+        ];
+
+        for (id, fallback) in expected {
+            let scraper = get_scraper(id, std::time::Duration::ZERO).unwrap();
+            assert_eq!(
+                scraper.crossref_fallback_for_test().as_deref(),
+                Some(fallback),
+                "{id}"
+            );
+        }
+
+        for id in ["sp", "fse", "sigcomm", "jms"] {
+            let scraper = get_scraper(id, std::time::Duration::ZERO).unwrap();
+            assert_eq!(scraper.crossref_fallback_for_test(), None, "{id}");
+        }
     }
 }

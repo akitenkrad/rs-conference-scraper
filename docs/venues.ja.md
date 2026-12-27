@@ -84,15 +84,17 @@
 | 学会・論文誌 | 取得元 | 方式 | アブストラクト |
 |-------------|--------|------|---------------|
 | ACL，EMNLP，NAACL，COLING，EACL，AACL，LREC，CoNLL，SemEval，SIGDIAL，IJCNLP，WMT | ACL Anthology（GitHub の XML） | XML の解析 | あり |
-| NeurIPS | papers.nips.cc | HTML の取得（2 段階） | あり |
-| ICLR | OpenReview API（v1/v2） | REST API（OpenReview のアカウントが必要） | あり |
-| ICML | proceedings.mlr.press | HTML の取得（2 段階） | あり |
+| NeurIPS | papers.neurips.cc，予備の neurips.cc 一覧 JSON | HTML／JSON の取得（必要なら 2 段階） | あり |
+| ICLR | OpenReview API（v1/v2），予備の iclr.cc 一覧 JSON | REST API／JSON の取得 | あり |
+| ICML | proceedings.mlr.press，新しい未登録巻は icml.cc 一覧 JSON | HTML／JSON の取得（必要なら 2 段階） | あり |
 | CVPR，ICCV | openaccess.thecvf.com | HTML の取得（2 段階） | あり |
 | USENIX Security | usenix.org | HTML の取得（10 秒間隔） | あり |
 | NDSS | ndss-symposium.org | HTML の取得（2 段階） | あり |
-| AAMAS | ifaamas.org | HTML の取得 | なし |
-| IEEE S&P，CCS，DSN，RAID，ESORICS，DIMVA，ACSAC，CNS，SOUPS，GameSec，IJCAI，INFOCOM，SIGCOMM，IMC，KDD，ICDM，WSC | DBLP の SPARQL エンドポイント（sparql.dblp.org）．検索 API と XML を予備にする | SPARQL（JSON） | なし |
-| CHI，CSCW，WWW，ICWSM，AAAI，ICSE，FSE，ASE，ISSTA，MSR，ICSME，SANER，ESEM | DBLP の SPARQL エンドポイント．本会議録だけに絞る（予備の取得元は使わない） | SPARQL（JSON） | なし |
+| AAMAS | 2025 年までは ifaamas.org，2026 年からは DBLP | HTML の取得／SPARQL | なし |
+| IEEE S&P，DSN，RAID，ESORICS，CNS，SOUPS，GameSec，IJCAI，INFOCOM，SIGCOMM，KDD | DBLP の SPARQL エンドポイント（sparql.dblp.org）．検索 API と XML を予備にする | SPARQL（JSON） | なし |
+| CCS，DIMVA，ACSAC，IMC，ICDM，WSC | DBLP．直近の年が正常終了して 0 件なら Crossref | SPARQL／Crossref JSON API（会議録の題） | Crossref では一部あり |
+| CHI，CSCW，WWW，AAAI，ICSE，FSE，MSR，ICSME，SANER，ESEM | DBLP の SPARQL エンドポイント．本会議録だけに絞る | SPARQL（JSON） | なし |
+| ICWSM，ASE，ISSTA | DBLP の SPARQL エンドポイント．本会議録だけに絞る．直近の年が 0 件なら Crossref | SPARQL／Crossref JSON API（ISSN または会議録の題） | Crossref では一部あり |
 | WEIS | 各年の公式サイト（`weis<年>.econinfosec.org`）のプログラムの頁 | HTML の取得 | なし（`enrich` 用に PDF の URL を入れる） |
 | CRYPTO，EUROCRYPT，ASIACRYPT | DBLP の SPARQL エンドポイント．アブストラクトは ePrint の OAI-PMH とタイトルで照合 | SPARQL ＋ OAI-PMH | 一部 |
 | IACR ePrint | eprint.iacr.org の OAI-PMH（メタデータは CC0） | OAI-PMH の一括取得 | あり |
@@ -157,7 +159,7 @@
 
 ### OpenReview（ICLR）
 
-- OpenReview のアカウントが必要です．`OPENREVIEW_TOKEN`，または `OPENREVIEW_USERNAME` と `OPENREVIEW_PASSWORD` を設定します（[CLI リファレンス](cli.ja.md#環境変数)）．2026 年 10 月から，OpenReview は匿名の API 利用者にブラウザの確認を求めるようになりました．ログインした問い合わせには求めません．
+- OpenReview の認証情報は任意です．ログインした問い合わせを使うには，`OPENREVIEW_TOKEN`，または `OPENREVIEW_USERNAME` と `OPENREVIEW_PASSWORD` を設定します（[CLI リファレンス](cli.ja.md#環境変数)）．OpenReview から取得できなければ，ICLR は iclr.cc の論文一覧を予備の取得元として使います．2026 年 10 月から，OpenReview は匿名の API 利用者にブラウザの確認を求めるようになりました．ログインした問い合わせには求めません．
 - 区分（`oral`，`spotlight`，`poster`）は各論文の venue の文字列から取るので，ICLR では `filter --tags oral` が使えます．
 
 ### CiNii Research

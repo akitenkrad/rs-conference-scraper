@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -19,7 +19,6 @@ pub struct CrossrefResponse {
 
 #[derive(Debug, Deserialize)]
 pub struct Message {
-    #[serde(default)]
     pub items: Vec<Item>,
     /// 次のページを取るための cursor．`items` が空になったら止める
     #[serde(rename = "next-cursor")]
@@ -44,6 +43,9 @@ pub struct Item {
     pub r#type: Option<String>,
     pub subject: Option<Vec<String>>,
     pub link: Option<Vec<Link>>,
+    #[serde(rename = "container-title")]
+    pub container_title: Option<Vec<String>>,
+    pub issue: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -82,8 +84,26 @@ static CROSSREF_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(())
 /// 1 ページの件数（Crossref の上限）
 const PAGE_SIZE: u32 = 1000;
 
+/// DBLP の予備取得でたどる最大ページ数．Crossref の異常な cursor で無限に回らないための上限
+const MAX_FALLBACK_PAGES: usize = 10;
+
 /// 論文として数える Crossref の type
 const ACCEPTED_TYPE: &str = "journal-article";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorkType {
+    ProceedingsArticle,
+    BookChapter,
+}
+
+impl WorkType {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::ProceedingsArticle => "proceedings-article",
+            Self::BookChapter => "book-chapter",
+        }
+    }
+}
 
 /// `DateParts` から年を取り出す（`date-parts[0][0]`）
 fn year_of(d: Option<&DateParts>) -> Option<u16> {
@@ -101,6 +121,8 @@ pub fn item_year(item: &Item) -> u16 {
 
 static TAG_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"<[^>]*>").unwrap());
 static WS_RE: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\s+").unwrap());
+static TITLE_YEAR_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\b[0-9]{4}\b").unwrap());
 /// 段落などの区切りのタグ．空白に置き換えて前後の語がつながらないようにする
 static BLOCK_TAG_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"(?i)</?(?:jats:)?(?:p|title|sec|list|list-item|break|label|br)\b[^>]*>")
@@ -166,6 +188,95 @@ pub fn normalize_text(s: &str) -> String {
     WS_RE.replace_all(decoded.trim(), " ").into_owned()
 }
 
+fn normalized_title_tokens(s: &str) -> Vec<String> {
+    let plain = normalize_text(s);
+    let without_acronym = strip_trailing_acronym(&plain);
+    let mut normalized = String::with_capacity(without_acronym.len());
+    for ch in without_acronym.chars() {
+        if ch.is_alphanumeric() {
+            for lower in ch.to_lowercase() {
+                normalized.push(lower);
+            }
+        } else {
+            normalized.push(' ');
+        }
+    }
+    normalized
+        .split_whitespace()
+        .map(ToString::to_string)
+        .collect()
+}
+
+fn strip_trailing_acronym(s: &str) -> &str {
+    let trimmed = s.trim();
+    let Some(open) = trimmed.rfind('(') else {
+        return trimmed;
+    };
+    if !trimmed.ends_with(')') {
+        return trimmed;
+    }
+    let inside = &trimmed[open + 1..trimmed.len() - 1];
+    let alphabetic: Vec<char> = inside.chars().filter(|ch| ch.is_alphabetic()).collect();
+    let is_acronym = !alphabetic.is_empty()
+        && alphabetic.iter().all(|ch| ch.is_uppercase())
+        && inside.chars().count() <= 20
+        && inside
+            .chars()
+            .all(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '/' | '&' | ' '));
+    if is_acronym {
+        trimmed[..open].trim_end()
+    } else {
+        trimmed
+    }
+}
+
+fn is_ordinal(token: &str) -> bool {
+    ["st", "nd", "rd", "th"].iter().any(|suffix| {
+        token.strip_suffix(suffix).is_some_and(|digits| {
+            !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
+        })
+    })
+}
+
+fn container_title_matches(title: &str, formal_name: &str, year: u16) -> bool {
+    let title_tokens = normalized_title_tokens(title);
+    let formal_tokens = normalized_title_tokens(formal_name);
+    if formal_tokens.is_empty() || title_tokens.len() < formal_tokens.len() {
+        return false;
+    }
+    let prefix_len = title_tokens.len() - formal_tokens.len();
+    if title_tokens[prefix_len..] != formal_tokens {
+        return false;
+    }
+
+    let year_string = year.to_string();
+    title_tokens[..prefix_len].iter().all(|token| {
+        matches!(
+            token.as_str(),
+            "proceedings" | "of" | "the" | "ieee" | "acm"
+        ) || token == &year_string
+            || is_ordinal(token)
+    })
+}
+
+pub(crate) fn proceedings_title_matches(item: &Item, formal_name: &str, year: u16) -> bool {
+    item.container_title.as_ref().is_some_and(|titles| {
+        titles.iter().any(|title| {
+            let plain_title = normalize_text(title);
+            let title_years: Vec<u16> = TITLE_YEAR_RE
+                .find_iter(&plain_title)
+                .filter_map(|year_match| year_match.as_str().parse().ok())
+                .collect();
+            let year_matches = if title_years.is_empty() {
+                item_year(item) == year
+            } else {
+                title_years.iter().all(|title_year| *title_year == year)
+            };
+            year_matches && container_title_matches(title, formal_name, year)
+        })
+    })
+}
+
 /// SHA256(title + abstract) でハッシュを計算（`OpenAlexScraper` と同じ）
 fn compute_hash(title: &str, abstract_text: &str) -> String {
     let mut hasher = Sha256::new();
@@ -189,7 +300,21 @@ fn author_name(a: &Author) -> Option<String> {
 
 /// Crossref の item を Paper に変換．論文でない type と題の無い item は捨てる
 pub fn item_to_paper(item: &Item, conf_id: &str) -> Option<Paper> {
-    if item.r#type.as_deref().is_some_and(|t| t != ACCEPTED_TYPE) {
+    item_to_paper_for_type(item, conf_id, ACCEPTED_TYPE)
+}
+
+/// Crossref の item を指定した type の Paper に変換する．
+/// type が欠けた古い応答は，既存の論文誌取得との互換性のため受け入れる．
+pub(crate) fn item_to_paper_for_type(
+    item: &Item,
+    conf_id: &str,
+    accepted_type: &str,
+) -> Option<Paper> {
+    if item
+        .r#type
+        .as_deref()
+        .is_some_and(|item_type| item_type != accepted_type)
+    {
         return None;
     }
 
@@ -255,6 +380,44 @@ pub fn item_to_paper(item: &Item, conf_id: &str) -> Option<Paper> {
     })
 }
 
+fn is_front_or_back_matter(item: &Item) -> bool {
+    let title = item
+        .title
+        .as_ref()
+        .and_then(|titles| titles.first())
+        .map(|title| normalized_title_tokens(title).join(" "))
+        .unwrap_or_default();
+    matches!(
+        title.as_str(),
+        "frontmatter"
+            | "front matter"
+            | "backmatter"
+            | "back matter"
+            | "title page"
+            | "copyright page"
+            | "table of contents"
+            | "contents"
+            | "author index"
+    )
+}
+
+fn fallback_item_to_paper(
+    item: &Item,
+    conf_id: &str,
+    accepted_type: &str,
+    year: u16,
+) -> Option<Paper> {
+    if item.r#type.as_deref() != Some(accepted_type)
+        || doi_key(item).is_none()
+        || is_front_or_back_matter(item)
+    {
+        return None;
+    }
+    let mut paper = item_to_paper_for_type(item, conf_id, accepted_type)?;
+    paper.year = year;
+    Some(paper)
+}
+
 /// 重複除去のキー（小文字の DOI）
 fn doi_key(item: &Item) -> Option<String> {
     item.doi
@@ -276,6 +439,161 @@ pub fn build_filter(year: u16) -> String {
         "from-pub-date:{y}-01-01,until-pub-date:{y}-12-31,type:{t}",
         y = year,
         t = ACCEPTED_TYPE
+    )
+}
+
+fn build_fallback_filter(year: u16, until_year: u16, work_type: &str) -> String {
+    format!("from-pub-date:{year}-01-01,until-pub-date:{until_year}-12-31,type:{work_type}")
+}
+
+async fn fetch_crossref_response(
+    client: &reqwest::Client,
+    url: &reqwest::Url,
+    interval: Duration,
+    context: &str,
+) -> Result<CrossrefResponse> {
+    let body = {
+        let _guard = CROSSREF_LOCK.lock().await;
+        fetch_with_sleep(client, url.as_str(), interval).await
+    }
+    .with_context(|| format!("Crossref fetch failed for {context}"))?;
+    serde_json::from_str(&body).context("Failed to parse Crossref response")
+}
+
+pub(crate) async fn fetch_proceedings_for_year_at(
+    client: &reqwest::Client,
+    base_url: &str,
+    conf_id: &str,
+    formal_name: &str,
+    work_type: WorkType,
+    year: u16,
+    interval: Duration,
+) -> Result<Vec<Paper>> {
+    let endpoint = format!("{}/works", base_url.trim_end_matches('/'));
+    let until_year = year.saturating_add(1);
+    let filter = build_fallback_filter(year, until_year, work_type.as_str());
+    let mut cursor = "*".to_string();
+    let mut seen_dois = HashSet::new();
+    let mut papers = Vec::new();
+
+    for page in 0..MAX_FALLBACK_PAGES {
+        let mut url = reqwest::Url::parse(&endpoint).context("Failed to parse Crossref URL")?;
+        url.query_pairs_mut()
+            .append_pair("query.container-title", formal_name)
+            .append_pair("filter", &filter)
+            .append_pair("rows", &PAGE_SIZE.to_string())
+            .append_pair("cursor", &cursor)
+            .append_pair("sort", "score")
+            .append_pair("order", "desc");
+        let response = fetch_crossref_response(
+            client,
+            &url,
+            interval,
+            &format!("{} year {} page {}", conf_id, year, page + 1),
+        )
+        .await?;
+        if response.message.items.is_empty() {
+            return Ok(papers);
+        }
+
+        let last_matches = response
+            .message
+            .items
+            .last()
+            .is_some_and(|item| proceedings_title_matches(item, formal_name, year));
+        for item in &response.message.items {
+            if !proceedings_title_matches(item, formal_name, year) {
+                continue;
+            }
+            let Some(doi) = doi_key(item) else {
+                continue;
+            };
+            if let Some(paper) = fallback_item_to_paper(item, conf_id, work_type.as_str(), year)
+                && seen_dois.insert(doi)
+            {
+                papers.push(paper);
+            }
+        }
+
+        if !last_matches {
+            return Ok(papers);
+        }
+        match response.message.next_cursor {
+            Some(next) if !next.is_empty() => cursor = next,
+            _ => return Ok(papers),
+        }
+    }
+
+    bail!(
+        "Crossref proceedings pagination limit ({}) reached for {} year {}",
+        MAX_FALLBACK_PAGES,
+        conf_id,
+        year
+    )
+}
+
+pub(crate) async fn fetch_issn_fallback_for_year_at(
+    client: &reqwest::Client,
+    base_url: &str,
+    conf_id: &str,
+    issn: &str,
+    issue: Option<&str>,
+    year: u16,
+    interval: Duration,
+) -> Result<Vec<Paper>> {
+    let endpoint = format!("{}/journals/{}/works", base_url.trim_end_matches('/'), issn);
+    let filter = build_fallback_filter(year, year, ACCEPTED_TYPE);
+    let mut cursor = "*".to_string();
+    let mut seen_dois = HashSet::new();
+    let mut papers = Vec::new();
+
+    for page in 0..MAX_FALLBACK_PAGES {
+        let mut url = reqwest::Url::parse(&endpoint).context("Failed to parse Crossref URL")?;
+        url.query_pairs_mut()
+            .append_pair("filter", &filter)
+            .append_pair("rows", &PAGE_SIZE.to_string())
+            .append_pair("cursor", &cursor);
+        let response = fetch_crossref_response(
+            client,
+            &url,
+            interval,
+            &format!("{} ISSN {} year {} page {}", conf_id, issn, year, page + 1),
+        )
+        .await?;
+        if response.message.items.is_empty() {
+            return Ok(papers);
+        }
+
+        for item in &response.message.items {
+            if issue.is_some_and(|expected| {
+                let expected = normalize_text(expected);
+                item.issue
+                    .as_deref()
+                    .is_none_or(|actual| !normalize_text(actual).eq_ignore_ascii_case(&expected))
+            }) {
+                continue;
+            }
+            let Some(doi) = doi_key(item) else {
+                continue;
+            };
+            if let Some(paper) = fallback_item_to_paper(item, conf_id, ACCEPTED_TYPE, year)
+                && seen_dois.insert(doi)
+            {
+                papers.push(paper);
+            }
+        }
+
+        match response.message.next_cursor {
+            Some(next) if !next.is_empty() => cursor = next,
+            _ => return Ok(papers),
+        }
+    }
+
+    bail!(
+        "Crossref ISSN pagination limit ({}) reached for {} year {}",
+        MAX_FALLBACK_PAGES,
+        conf_id,
+        year
     )
 }
 
@@ -496,6 +814,407 @@ mod tests {
             build_filter(2024),
             "from-pub-date:2024-01-01,until-pub-date:2024-12-31,type:journal-article"
         );
+    }
+
+    #[test]
+    fn proceedings_titles_match_known_crossref_forms_after_normalization() {
+        let cases = [
+            (
+                "Proceedings of the 2026 ACM SIGSAC Conference on Computer and Communications Security",
+                "ACM SIGSAC Conference on Computer and Communications Security",
+            ),
+            (
+                "Proceedings of the 2026 ACM Internet Measurement Conference",
+                "ACM Internet Measurement Conference",
+            ),
+            (
+                "Proceedings of the 41st IEEE/ACM International Conference on Automated Software Engineering",
+                "International Conference on Automated Software Engineering",
+            ),
+            (
+                "2025 IEEE International Conference on Data Mining (ICDM)",
+                "International Conference on Data Mining",
+            ),
+            (
+                "2025 IEEE Annual Computer Security Applications Conference (ACSAC)",
+                "Annual Computer Security Applications Conference",
+            ),
+            (
+                "2025 Winter Simulation Conference (WSC)",
+                "Winter Simulation Conference",
+            ),
+            (
+                "Detection of Intrusions and Malware, and Vulnerability Assessment",
+                "Detection of Intrusions and Malware, and Vulnerability Assessment",
+            ),
+            (
+                "  PROCEEDINGS  of the 2026 ACM-SIGSAC Conference on Computer and Communications Security ",
+                "acm sigsac conference on computer and communications security",
+            ),
+        ];
+
+        for (container_title, formal_name) in cases {
+            let year = if container_title.contains("2025") {
+                2025
+            } else {
+                2026
+            };
+            let it = item(&format!(
+                r#"{{"container-title":["<i>{container_title}</i>"],"published":{{"date-parts":[[{year}]]}}}}"#
+            ));
+            assert!(
+                proceedings_title_matches(&it, formal_name, year),
+                "{container_title}"
+            );
+        }
+    }
+
+    #[test]
+    fn proceedings_titles_reject_similar_venues_companions_and_wrong_years() {
+        let formal_name = "ACM SIGSAC Conference on Computer and Communications Security";
+        for container_title in [
+            "Proceedings of the ACM Asia Conference on Computer and Communications Security",
+            "Proceedings of the 2026 ACM SIGSAC Conference on Computer and Communications Security Workshops",
+            "Proceedings of the 2026 ACM SIGSAC Conference on Computer and Communications Security Companion",
+            "Proceedings of the 2025 ACM SIGSAC Conference on Computer and Communications Security",
+        ] {
+            let it = item(&format!(
+                r#"{{"container-title":["{container_title}"],"published":{{"date-parts":[[2026]]}}}}"#
+            ));
+            assert!(
+                !proceedings_title_matches(&it, formal_name, 2026),
+                "{container_title}"
+            );
+        }
+
+        for (container_title, formal_name) in [
+            (
+                "Proceedings of the 48th International Conference on Software Engineering",
+                "International Conference on Automated Software Engineering",
+            ),
+            (
+                "2026 7th International Conference on Computer Vision and Data Mining (ICCVDM)",
+                "International Conference on Data Mining",
+            ),
+        ] {
+            let it = item(&format!(
+                r#"{{"container-title":["{container_title}"],"published":{{"date-parts":[[2026]]}}}}"#
+            ));
+            assert!(!proceedings_title_matches(&it, formal_name, 2026));
+        }
+    }
+
+    #[test]
+    fn proceedings_title_uses_any_container_and_published_year_when_title_has_no_year() {
+        let matching = item(
+            r#"{"container-title":["Lecture Notes in Computer Science",
+                "Detection of Intrusions and Malware, and Vulnerability Assessment"],
+                "published":{"date-parts":[[2026]]}}"#,
+        );
+        assert!(proceedings_title_matches(
+            &matching,
+            "Detection of Intrusions and Malware, and Vulnerability Assessment",
+            2026
+        ));
+
+        let wrong_published_year = item(
+            r#"{"container-title":["Detection of Intrusions and Malware, and Vulnerability Assessment"],
+                "published":{"date-parts":[[2027]]}}"#,
+        );
+        assert!(!proceedings_title_matches(
+            &wrong_published_year,
+            "Detection of Intrusions and Malware, and Vulnerability Assessment",
+            2026
+        ));
+
+        let title_year_wins = item(
+            r#"{"container-title":["2026 IEEE International Conference on Data Mining (ICDM)"],
+                "published":{"date-parts":[[2027]]}}"#,
+        );
+        assert!(proceedings_title_matches(
+            &title_year_wins,
+            "International Conference on Data Mining",
+            2026
+        ));
+
+        let wrong_year_in_acronym = item(
+            r#"{"container-title":["IEEE International Conference on Data Mining (ICDM 2025)"],
+                "published":{"date-parts":[[2026]]}}"#,
+        );
+        assert!(!proceedings_title_matches(
+            &wrong_year_in_acronym,
+            "International Conference on Data Mining",
+            2026
+        ));
+    }
+
+    fn crossref_page(items: &str, next_cursor: Option<&str>) -> String {
+        let cursor = next_cursor
+            .map(|cursor| format!(r#", "next-cursor":"{cursor}""#))
+            .unwrap_or_default();
+        format!(r#"{{"message":{{"items":[{items}]{cursor}}}}}"#)
+    }
+
+    fn proceedings_item(doi: &str, title: &str, container_title: &str, year: u16) -> String {
+        format!(
+            r#"{{"DOI":"{doi}","type":"proceedings-article","title":["{title}"],
+                "container-title":["{container_title}"],
+                "published":{{"date-parts":[[{year}]]}}}}"#
+        )
+    }
+
+    #[tokio::test]
+    async fn proceedings_fallback_follows_pages_and_stops_after_relevance_block() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let formal_name = "ACM Internet Measurement Conference";
+        let matching_title = "Proceedings of the 2026 ACM Internet Measurement Conference";
+        let page1 = crossref_page(
+            &proceedings_item("10.1145/A", "Paper A", matching_title, 2026),
+            Some("CURSOR-2"),
+        );
+        Mock::given(method("GET"))
+            .and(path("/works"))
+            .and(query_param("cursor", "*"))
+            .and(query_param("rows", "1000"))
+            .and(query_param(
+                "filter",
+                "from-pub-date:2026-01-01,until-pub-date:2027-12-31,type:proceedings-article",
+            ))
+            .and(query_param("sort", "score"))
+            .and(query_param("order", "desc"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(page1))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let page2 = crossref_page(
+            &format!(
+                "{},{}",
+                proceedings_item("10.1145/B", "Paper B", matching_title, 2026),
+                proceedings_item(
+                    "10.1145/OTHER",
+                    "Other Paper",
+                    "Proceedings of the ACM Asia Conference on Computer and Communications Security",
+                    2026,
+                )
+            ),
+            Some("CURSOR-3"),
+        );
+        Mock::given(method("GET"))
+            .and(path("/works"))
+            .and(query_param("cursor", "CURSOR-2"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(page2))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/works"))
+            .and(query_param("cursor", "CURSOR-3"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(crossref_page("", None)))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        let papers = fetch_proceedings_for_year_at(
+            &reqwest::Client::new(),
+            &server.uri(),
+            "imc",
+            formal_name,
+            WorkType::ProceedingsArticle,
+            2026,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        assert_eq!(papers.len(), 2);
+        assert!(papers.iter().all(|paper| paper.year == 2026));
+        assert_eq!(papers[0].url, "https://doi.org/10.1145/a");
+    }
+
+    #[tokio::test]
+    async fn proceedings_fallback_discards_front_matter_and_propagates_later_page_failure() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let container = "Proceedings of the 2026 ACM Internet Measurement Conference";
+        let items = ["Frontmatter", "Front Matter", "Title Page"]
+            .iter()
+            .enumerate()
+            .map(|(index, title)| {
+                proceedings_item(&format!("10.1145/F{index}"), title, container, 2026)
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        Mock::given(method("GET"))
+            .and(path("/works"))
+            .and(query_param("cursor", "*"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(crossref_page(&items, Some("CURSOR-2"))),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/works"))
+            .and(query_param("cursor", "CURSOR-2"))
+            .respond_with(ResponseTemplate::new(400))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let error = fetch_proceedings_for_year_at(
+            &reqwest::Client::new(),
+            &server.uri(),
+            "imc",
+            "ACM Internet Measurement Conference",
+            WorkType::ProceedingsArticle,
+            2026,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("Crossref"), "{error:#}");
+    }
+
+    #[tokio::test]
+    async fn issn_fallback_filters_issue_and_uses_requested_year() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let items = r#"
+            {"DOI":"10.1145/ISSTA","type":"journal-article","title":["ISSTA Paper"],
+             "issue":"ISSTA","published":{"date-parts":[[2026]]}},
+            {"DOI":"10.1145/FSE","type":"journal-article","title":["FSE Paper"],
+             "issue":"FSE","published":{"date-parts":[[2026]]}}"#;
+        Mock::given(method("GET"))
+            .and(path("/journals/2994-970X/works"))
+            .and(query_param("cursor", "*"))
+            .and(query_param(
+                "filter",
+                "from-pub-date:2026-01-01,until-pub-date:2026-12-31,type:journal-article",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_string(crossref_page(items, None)))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let papers = fetch_issn_fallback_for_year_at(
+            &reqwest::Client::new(),
+            &server.uri(),
+            "issta",
+            "2994-970X",
+            Some("ISSTA"),
+            2026,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        assert_eq!(papers.len(), 1);
+        assert_eq!(papers[0].title, "ISSTA Paper");
+        assert_eq!(papers[0].year, 2026);
+    }
+
+    #[tokio::test]
+    async fn proceedings_fallback_rejects_malformed_response() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/works"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"message":{}}"#))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let result = fetch_proceedings_for_year_at(
+            &reqwest::Client::new(),
+            &server.uri(),
+            "imc",
+            "ACM Internet Measurement Conference",
+            WorkType::ProceedingsArticle,
+            2026,
+            Duration::ZERO,
+        )
+        .await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn proceedings_fallback_enforces_page_limit() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let item = proceedings_item(
+            "10.1000/LOOP",
+            "Looping Paper",
+            "Proceedings of the 2026 ACM Internet Measurement Conference",
+            2026,
+        );
+        Mock::given(method("GET"))
+            .and(path("/works"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(crossref_page(&item, Some("LOOP"))),
+            )
+            .expect(MAX_FALLBACK_PAGES as u64)
+            .mount(&server)
+            .await;
+
+        let error = fetch_proceedings_for_year_at(
+            &reqwest::Client::new(),
+            &server.uri(),
+            "imc",
+            "ACM Internet Measurement Conference",
+            WorkType::ProceedingsArticle,
+            2026,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("pagination limit"));
+    }
+
+    #[tokio::test]
+    async fn proceedings_fallback_honors_book_chapter_type_and_drops_front_matter() {
+        use wiremock::matchers::{method, path, query_param_contains};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let container = "Detection of Intrusions and Malware, and Vulnerability Assessment";
+        let items = format!(
+            r#"{{"DOI":"10.1007/FRONT","type":"book-chapter","title":["Front Matter"],
+                 "container-title":["{container}"],"published":{{"date-parts":[[2026]]}}}},
+                {{"DOI":"10.1007/PAPER","type":"book-chapter","title":["DIMVA Paper"],
+                 "container-title":["{container}"],"published":{{"date-parts":[[2026]]}}}},
+                {{"DOI":"10.1007/WRONG","type":"proceedings-article","title":["Wrong Type"],
+                 "container-title":["{container}"],"published":{{"date-parts":[[2026]]}}}}"#
+        );
+        Mock::given(method("GET"))
+            .and(path("/works"))
+            .and(query_param_contains("filter", "type:book-chapter"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(crossref_page(&items, None)))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let papers = fetch_proceedings_for_year_at(
+            &reqwest::Client::new(),
+            &server.uri(),
+            "dimva",
+            container,
+            WorkType::BookChapter,
+            2026,
+            Duration::ZERO,
+        )
+        .await
+        .unwrap();
+        assert_eq!(papers.len(), 1);
+        assert_eq!(papers[0].title, "DIMVA Paper");
     }
 
     async fn mount(

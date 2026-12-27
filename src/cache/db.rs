@@ -1,5 +1,5 @@
 use crate::cache::CacheDb;
-use crate::types::Paper;
+use crate::types::{Paper, publication_url_key};
 use anyhow::Result;
 use rusqlite::params;
 use std::collections::HashSet;
@@ -72,16 +72,21 @@ impl CacheDb {
         Ok(ids)
     }
 
-    /// 会議の保存済み論文のうち，url が DOI（`https://doi.org/…`）のものを小文字にして返す（年は問わない）
-    pub fn doi_urls(&self, conference: &str) -> Result<HashSet<String>> {
+    /// 会議の保存済み論文から，一意な論文 URL の重複照合キーを返す（年は問わない）
+    pub fn publication_url_keys(&self, conference: &str) -> Result<HashSet<String>> {
         let mut stmt = self.conn.prepare(
-            "SELECT lower(trim(url)) FROM papers
-             WHERE conference=?1 AND lower(trim(url)) LIKE 'https://doi.org/%'",
+            "SELECT url FROM papers
+             WHERE conference=?1
+               AND (lower(trim(url)) LIKE 'https://doi.org/%'
+                    OR trim(url) LIKE 'https://openreview.net/forum?id=%')",
         )?;
         let urls = stmt
             .query_map(params![conference], |row| row.get(0))?
-            .collect::<Result<HashSet<String>, _>>()?;
-        Ok(urls)
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(urls
+            .into_iter()
+            .filter_map(|url| publication_url_key(&url))
+            .collect())
     }
 
     /// 同期完了をマーク
@@ -518,21 +523,29 @@ mod tests {
     }
 
     #[test]
-    fn doi_urls_returns_lowercased_doi_urls_of_the_conference_across_years() {
+    fn publication_url_keys_cover_doi_and_case_sensitive_openreview_ids_across_years() {
         let mut db = open_test_db();
         let mut a = make_test_paper("a", "sng", 2025);
         a.url = "https://doi.org/10.1177/ABC".to_string();
         let mut b = make_test_paper("b", "sng", 2026);
         b.url = "https://doi.org/10.1177/def".to_string();
-        let c = make_test_paper("c", "sng", 2026); // DOI でない url
+        let c = make_test_paper("c", "sng", 2026); // 論文を一意に指さない URL
         let mut d = make_test_paper("d", "jms", 2026);
         d.url = "https://doi.org/10.1080/xyz".to_string();
-        db.insert_papers(&[a, b, c, d]).unwrap();
+        let mut e = make_test_paper("e", "sng", 2024);
+        e.url = "https://openreview.net/forum?id=AbC_123&noteId=reply-1".to_string();
+        let mut f = make_test_paper("f", "sng", 2026);
+        f.url = "https://openreview.net/forum?id=abc_123".to_string();
+        let mut g = make_test_paper("g", "sng", 2026);
+        g.url = "https://openreview.net/forum?id=".to_string();
+        db.insert_papers(&[a, b, c, d, e, f, g]).unwrap();
 
-        let urls = db.doi_urls("sng").unwrap();
+        let urls = db.publication_url_keys("sng").unwrap();
         let expected: HashSet<String> = [
             "https://doi.org/10.1177/abc".to_string(),
             "https://doi.org/10.1177/def".to_string(),
+            "openreview:AbC_123".to_string(),
+            "openreview:abc_123".to_string(),
         ]
         .into_iter()
         .collect();

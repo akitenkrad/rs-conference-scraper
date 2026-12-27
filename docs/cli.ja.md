@@ -251,9 +251,9 @@ conf-scraper cache clear  # すべて消す
 | 変数 | 必要な学会・コマンド | 用途 |
 |------|---------------------|------|
 | `CINII_APPID` | `tjsai`，`ipsj-jnl`，`ieice-d`，`jasag-sng` | CiNii Research API のキー．<https://support.nii.ac.jp/ja/cir/r_opensearch> で取得する |
-| `OPENREVIEW_TOKEN` | `iclr` | OpenReview API のトークン．`Authorization: Bearer` として送る．下の 2 つより優先する |
-| `OPENREVIEW_USERNAME`，`OPENREVIEW_PASSWORD` | `iclr` | OpenReview のアカウント．1 回の実行につき 1 回だけログインし，得たトークンを使い回す |
+| `OPENREVIEW_TOKEN` | `iclr` | 任意の OpenReview API トークン．`Authorization: Bearer` として送る．下の 2 つより優先する |
+| `OPENREVIEW_USERNAME`，`OPENREVIEW_PASSWORD` | `iclr` | 任意の OpenReview アカウント．1 回の実行につき 1 回だけログインし，得たトークンを使い回す |
 
-OpenReview は匿名の API 利用者にブラウザの確認を求めるため，ICLR には `OPENREVIEW_TOKEN`，または `OPENREVIEW_USERNAME` と `OPENREVIEW_PASSWORD` の両方が必要です．設定が無いと，ICLR の各年は設定すべき変数を示すメッセージとともに失敗します．トークンとパスワードは，ログにもエラーメッセージにも出しません．
+OpenReview の認証情報は任意です．匿名の API 利用者にブラウザの確認を求める場合など，OpenReview から取得できなければ，ICLR は iclr.cc の論文一覧を予備の取得元として使います．認証情報があれば，匿名利用者向けの確認を受けずに OpenReview の経路を使えます．トークンとパスワードは，ログにもエラーメッセージにも出しません．
 
 `-v` のデバッグログでは，秘密にすべき問い合わせパラメータの値（`appid`，`api_key`，`token`，`apikey`，`key`）を `***` に置き換えて出します．

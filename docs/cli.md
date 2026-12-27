@@ -229,9 +229,9 @@ conf-scraper cache clear  # clear all
 | Variable | Required for | Purpose |
 |----------|--------------|---------|
 | `CINII_APPID` | `tjsai`, `ipsj-jnl`, `ieice-d`, `jasag-sng` | CiNii Research API key. Get one at <https://support.nii.ac.jp/ja/cir/r_opensearch>. |
-| `OPENREVIEW_TOKEN` | `iclr` | OpenReview API token, sent as `Authorization: Bearer`. Takes precedence over the two below. |
-| `OPENREVIEW_USERNAME`, `OPENREVIEW_PASSWORD` | `iclr` | OpenReview account. `conf-scraper` signs in once per run and reuses the token. |
+| `OPENREVIEW_TOKEN` | `iclr` | Optional OpenReview API token, sent as `Authorization: Bearer`. Takes precedence over the two below. |
+| `OPENREVIEW_USERNAME`, `OPENREVIEW_PASSWORD` | `iclr` | Optional OpenReview account. `conf-scraper` signs in once per run and reuses the token. |
 
-OpenReview asks anonymous API clients for a browser check, so ICLR needs either `OPENREVIEW_TOKEN` or both `OPENREVIEW_USERNAME` and `OPENREVIEW_PASSWORD`. Without them, ICLR years fail with a message saying which variables to set. Tokens and passwords are never written to logs or error messages.
+OpenReview credentials are optional. When OpenReview cannot be read, including when it asks an anonymous API client for a browser check, ICLR falls back to the paper listing on iclr.cc. Credentials allow the preferred OpenReview path to work without the anonymous challenge. Tokens and passwords are never written to logs or error messages.
 
 Sensitive query parameter values (`appid`, `api_key`, `token`, `apikey`, `key`) are redacted to `***` in `-v` debug logs.

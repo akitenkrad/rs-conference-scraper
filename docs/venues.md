@@ -84,15 +84,17 @@ Years run up to the current year. Asking for an edition that has not been publis
 | Venues | Source | Method | Abstracts |
 |--------|--------|--------|-----------|
 | ACL, EMNLP, NAACL, COLING, EACL, AACL, LREC, CoNLL, SemEval, SIGDIAL, IJCNLP, WMT | ACL Anthology (GitHub XML) | XML parse | Yes |
-| NeurIPS | papers.nips.cc | HTML scrape (2-pass) | Yes |
-| ICLR | OpenReview API (v1/v2) | REST API (requires an OpenReview account) | Yes |
-| ICML | proceedings.mlr.press | HTML scrape (2-pass) | Yes |
+| NeurIPS | papers.neurips.cc; neurips.cc JSON fallback | HTML/JSON scrape (2-pass when needed) | Yes |
+| ICLR | OpenReview API (v1/v2); iclr.cc JSON fallback | REST API / JSON scrape | Yes |
+| ICML | proceedings.mlr.press; icml.cc JSON for new unregistered volumes | HTML/JSON scrape (2-pass when needed) | Yes |
 | CVPR, ICCV | openaccess.thecvf.com | HTML scrape (2-pass) | Yes |
 | USENIX Security | usenix.org | HTML scrape (10 s crawl delay) | Yes |
 | NDSS | ndss-symposium.org | HTML scrape (2-pass) | Yes |
-| AAMAS | ifaamas.org | HTML scrape | No |
-| IEEE S&P, CCS, DSN, RAID, ESORICS, DIMVA, ACSAC, CNS, SOUPS, GameSec, IJCAI, INFOCOM, SIGCOMM, IMC, KDD, ICDM, WSC | DBLP SPARQL endpoint (sparql.dblp.org); Search API and XML as fallbacks | SPARQL (JSON results) | No |
-| CHI, CSCW, WWW, ICWSM, AAAI, ICSE, FSE, ASE, ISSTA, MSR, ICSME, SANER, ESEM | DBLP SPARQL endpoint, main proceedings only (no fallback) | SPARQL (JSON results) | No |
+| AAMAS | ifaamas.org through 2025; DBLP from 2026 | HTML scrape / SPARQL | No |
+| IEEE S&P, DSN, RAID, ESORICS, CNS, SOUPS, GameSec, IJCAI, INFOCOM, SIGCOMM, KDD | DBLP SPARQL endpoint (sparql.dblp.org); Search API and XML as fallbacks | SPARQL (JSON results) | No |
+| CCS, DIMVA, ACSAC, IMC, ICDM, WSC | DBLP; Crossref when a recent year succeeds with zero DBLP papers | SPARQL / Crossref JSON API (proceedings title) | Partial on Crossref |
+| CHI, CSCW, WWW, AAAI, ICSE, FSE, MSR, ICSME, SANER, ESEM | DBLP SPARQL endpoint, main proceedings only | SPARQL (JSON results) | No |
+| ICWSM, ASE, ISSTA | DBLP SPARQL endpoint, main proceedings only; Crossref when a recent year has zero DBLP papers | SPARQL / Crossref JSON API (ISSN or proceedings title) | Partial on Crossref |
 | WEIS | Program page of each year's site (`weis<year>.econinfosec.org`) | HTML scrape | No (PDF URLs for `enrich`) |
 | CRYPTO, EUROCRYPT, ASIACRYPT | DBLP SPARQL endpoint; abstracts from the ePrint OAI-PMH feed, matched by title | SPARQL + OAI-PMH | Partial |
 | IACR ePrint | eprint.iacr.org OAI-PMH (CC0 metadata) | OAI-PMH bulk harvest | Yes |
@@ -148,7 +150,7 @@ Venues marked **No** or **Partial** can be completed with [`enrich`](cli.md#enri
 
 ### OpenReview (ICLR)
 
-- Requires an OpenReview account: set `OPENREVIEW_TOKEN`, or `OPENREVIEW_USERNAME` and `OPENREVIEW_PASSWORD` (see [CLI reference](cli.md#environment-variables)). Since October 2026, OpenReview asks anonymous API clients for a browser check; signed-in requests are not challenged.
+- OpenReview credentials are optional: set `OPENREVIEW_TOKEN`, or `OPENREVIEW_USERNAME` and `OPENREVIEW_PASSWORD` (see [CLI reference](cli.md#environment-variables)) to use signed-in requests. If OpenReview cannot be read, ICLR falls back to the paper listing on iclr.cc. Since October 2026, OpenReview asks anonymous API clients for a browser check; signed-in requests are not challenged.
 - The category (`oral`, `spotlight`, `poster`) comes from each paper's venue string, so `filter --tags oral` works for ICLR.
 
 ### CiNii Research

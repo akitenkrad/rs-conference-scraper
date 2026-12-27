@@ -16,6 +16,14 @@ const DEFAULT_INTERVAL: Duration = Duration::from_millis(200);
 /// Crossref に名乗る User-Agent．連絡先（mailto）は付けない
 const USER_AGENT: &str = "conf-scraper/0.1";
 
+pub(crate) fn build_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(Duration::from_secs(60))
+        .build()
+        .unwrap_or_default()
+}
+
 /// Crossref REST API (`/journals/{ISSN}/works`) を ISSN ごとに叩くジャーナルスクレイパー．
 ///
 /// OpenAlex は API キーなしだと 1 日の無料枠が同期の途中で尽きる（2026-12-02，MYTASK-3730）ため，
@@ -35,11 +43,7 @@ pub struct CrossrefScraper {
 
 impl CrossrefScraper {
     pub fn new(conf_id: &str, conf_name: &str, issn: &str, year_start: u16, year_end: u16) -> Self {
-        let http = reqwest::Client::builder()
-            .user_agent(USER_AGENT)
-            .timeout(Duration::from_secs(60))
-            .build()
-            .unwrap_or_default();
+        let http = build_client();
         Self {
             conf_id: conf_id.to_string(),
             conf_name: conf_name.to_string(),

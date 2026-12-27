@@ -16,9 +16,6 @@ BIN="${CONF_SCRAPER_BIN:-$HOME/.cargo/bin/conf-scraper}"
 LOCK_DIR="$HOME/.cache/conf-scraper/.weekly-sync.lock"
 # CiNii venues need CINII_APPID; without it the whole sync aborts at scraper construction.
 CINII_VENUES="tjsai ipsj-jnl ieice-d jasag-sng"
-# OpenReview challenges anonymous API clients, so ICLR needs OPENREVIEW_TOKEN or
-# OPENREVIEW_USERNAME + OPENREVIEW_PASSWORD; without them every ICLR year fails.
-OPENREVIEW_VENUES="iclr"
 
 log() { echo "$(date '+%F %T') $*"; }
 
@@ -42,17 +39,21 @@ fi
 echo $$ > "$LOCK_DIR/pid"
 trap 'rm -rf "$LOCK_DIR"' EXIT
 
-# --- credentials (launchd does not read ~/.zshrc) ---------------------------------------
-# Take `export NAME=value` from ~/.zshrc when NAME is not already set.
-load_from_zshrc() {
-  local name=$1 value
+# --- credentials (launchd does not read shell profiles) ----------------------------------
+# Take `export NAME=value` from ~/.zshrc or ~/.zsh_secrets when NAME is not already set.
+# ~/.zshrc sources ~/.zsh_secrets, so the value in ~/.zsh_secrets wins when both define NAME.
+load_from_profile() {
+  local name=$1 file line value=""
   [ -n "${!name:-}" ] && return
-  [ -f "$HOME/.zshrc" ] || return
-  value=$(sed -n "s/^[[:space:]]*export[[:space:]]\{1,\}$name=//p" "$HOME/.zshrc" | tail -1 | sed "s/^[\"']//; s/[\"']$//")
+  for file in "$HOME/.zshrc" "$HOME/.zsh_secrets"; do
+    [ -f "$file" ] || continue
+    line=$(sed -n "s/^[[:space:]]*export[[:space:]]\{1,\}$name=//p" "$file" | tail -1 | sed "s/^[\"']//; s/[\"']$//")
+    [ -n "$line" ] && value=$line
+  done
   [ -n "$value" ] && export "$name=$value"
 }
 for name in CINII_APPID OPENREVIEW_TOKEN OPENREVIEW_USERNAME OPENREVIEW_PASSWORD; do
-  load_from_zshrc "$name"
+  load_from_profile "$name"
 done
 
 # --- targets -------------------------------------------------------------------------
@@ -70,8 +71,7 @@ if [ -z "${CINII_APPID:-}" ]; then
   drop_venues $CINII_VENUES
 fi
 if [ -z "${OPENREVIEW_TOKEN:-}" ] && { [ -z "${OPENREVIEW_USERNAME:-}" ] || [ -z "${OPENREVIEW_PASSWORD:-}" ]; }; then
-  log "WARN: OpenReview credentials are not set; skipping OpenReview venues ($OPENREVIEW_VENUES)"
-  drop_venues $OPENREVIEW_VENUES
+  log "INFO: OpenReview credentials are not set; ICLR will use the iclr.cc fallback"
 fi
 
 this_year=$(date +%Y)
