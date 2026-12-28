@@ -4,12 +4,14 @@ pub mod years;
 
 use anyhow::{Context, Result, bail};
 use async_trait::async_trait;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use tokio::sync::RwLock;
 
 use crate::conference::ConferenceScraper;
 use crate::scraper::miniconf::MiniconfState;
-use crate::types::{Paper, PaperListEntry};
+use crate::types::{Paper, PaperListEntry, compute_id};
 
 /// 予稿集サイトに本会議の回が無いときに使う，公式サイトの一覧 JSON (MiniConf)
 const MINICONF_HOST: &str = "https://neurips.cc";
@@ -23,6 +25,9 @@ pub struct NeurIpsScraper {
     miniconf: MiniconfState,
     /// 現在の年を一覧 JSON から取っているか．
     using_miniconf: AtomicBool,
+    /// MiniConf の一覧へ追加した予稿集項目の ID．
+    proceedings_detail_ids: RwLock<HashSet<String>>,
+    has_proceedings_details: AtomicBool,
 }
 
 impl NeurIpsScraper {
@@ -33,6 +38,8 @@ impl NeurIpsScraper {
             interval: DEFAULT_INTERVAL,
             miniconf: MiniconfState::default(),
             using_miniconf: AtomicBool::new(false),
+            proceedings_detail_ids: RwLock::new(HashSet::new()),
+            has_proceedings_details: AtomicBool::new(false),
         }
     }
 
@@ -66,6 +73,8 @@ impl ConferenceScraper for NeurIpsScraper {
         year: u16,
     ) -> Result<Vec<PaperListEntry>> {
         self.using_miniconf.store(false, Ordering::SeqCst);
+        self.has_proceedings_details.store(false, Ordering::SeqCst);
+        self.proceedings_detail_ids.write().await.clear();
         self.miniconf.clear().await;
         let entries = list::fetch_paper_list(client, &self.base_url, year, self.interval).await?;
         if has_main_track(&entries) {
@@ -97,9 +106,26 @@ impl ConferenceScraper for NeurIpsScraper {
                 entries.len()
             );
         };
-        let entries = self.miniconf.replace(miniconf_entries).await;
+        let miniconf_ids: HashSet<String> = miniconf_entries
+            .iter()
+            .map(|entry| entry.paper.id.clone())
+            .collect();
+        let mut combined_entries = self.miniconf.replace(miniconf_entries).await;
+        let proceedings_entries: Vec<PaperListEntry> = entries
+            .into_iter()
+            .filter(|entry| entry.track.as_deref() == Some("Creative AI"))
+            .filter(|entry| !miniconf_ids.contains(&compute_id(&entry.title)))
+            .collect();
+        let proceedings_detail_ids: HashSet<String> = proceedings_entries
+            .iter()
+            .map(|entry| compute_id(&entry.title))
+            .collect();
+        self.has_proceedings_details
+            .store(!proceedings_detail_ids.is_empty(), Ordering::SeqCst);
+        *self.proceedings_detail_ids.write().await = proceedings_detail_ids;
+        combined_entries.extend(proceedings_entries);
         self.using_miniconf.store(true, Ordering::SeqCst);
-        Ok(entries)
+        Ok(combined_entries)
     }
 
     async fn fetch_paper_detail(
@@ -108,6 +134,19 @@ impl ConferenceScraper for NeurIpsScraper {
         entry: &PaperListEntry,
     ) -> Result<Paper> {
         if self.using_miniconf.load(Ordering::SeqCst) {
+            let id = compute_id(&entry.title);
+            let from_proceedings = self.proceedings_detail_ids.read().await.contains(&id);
+            if from_proceedings {
+                let year = extract_year_from_url(&entry.detail_url).unwrap_or(0);
+                return abstract_page::fetch_paper_detail(
+                    client,
+                    entry,
+                    self.id(),
+                    year,
+                    self.interval,
+                )
+                .await;
+            }
             return self
                 .miniconf
                 .fetch_paper_detail(client, entry, self.interval, self.name())
@@ -118,7 +157,9 @@ impl ConferenceScraper for NeurIpsScraper {
     }
 
     fn details_are_local(&self) -> bool {
-        self.using_miniconf.load(Ordering::SeqCst) && self.miniconf.details_are_local()
+        self.using_miniconf.load(Ordering::SeqCst)
+            && !self.has_proceedings_details.load(Ordering::SeqCst)
+            && self.miniconf.details_are_local()
     }
 }
 
@@ -164,10 +205,10 @@ mod tests {
     #[test]
     fn test_has_main_track() {
         let base = "https://papers.neurips.cc/paper_files/paper";
-        // 2025 年の予稿集サイトは Creative AI だけ (list.rs は Datasets 以外を Conference と見なす)
+        // 2025 年の予稿集サイトは Creative AI だけ．
         let creative_only = vec![entry(
             &format!("{base}/2025/hash/a-Abstract-Creative_AI_Track.html"),
-            "Conference",
+            "Creative AI",
         )];
         assert!(!has_main_track(&creative_only));
         let main = vec![entry(
@@ -201,6 +242,12 @@ mod tests {
     fn miniconf_json(abstract_text: &str) -> String {
         format!(
             r#"{{"results":[{{"name":"Future Paper","abstract":"{abstract_text}","authors":[{{"fullname":"Ada Lovelace"}}],"eventtype":"Poster","virtualsite_url":"/virtual/2026/poster/123"}}]}}"#
+        )
+    }
+
+    fn miniconf_json_for(title: &str, abstract_text: &str, year: u16) -> String {
+        format!(
+            r#"{{"results":[{{"name":"{title}","abstract":"{abstract_text}","authors":[{{"fullname":"MiniConf Author"}}],"eventtype":"Poster","paper_url":"https://openreview.net/forum?id={year}","virtualsite_url":"/virtual/{year}/poster/1"}}]}}"#
         )
     }
 
@@ -305,5 +352,230 @@ mod tests {
             .unwrap();
         assert_eq!(entries.len(), 1);
         assert!(scraper.details_are_local());
+    }
+
+    #[tokio::test]
+    async fn creative_only_proceedings_are_merged_and_details_use_each_source() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/paper_files/paper/2025"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"<a href="/paper_files/paper/2025/hash/creative-Abstract-Creative_AI_Track.html">Creative Paper</a>"#,
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/static/virtual/data/neurips-2025-orals-posters.json"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(miniconf_json_for(
+                    "Main Paper",
+                    "Abstract from MiniConf JSON",
+                    2025,
+                )),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(
+                "/paper_files/paper/2025/hash/creative-Abstract-Creative_AI_Track.html",
+            ))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"<html><head>
+                    <meta name="citation_title" content="Creative Paper">
+                    <meta name="citation_author" content="Proceedings Author">
+                </head><body>
+                    <blockquote>Abstract from the proceedings page.</blockquote>
+                    <span class="paper-track">Creative AI Track</span>
+                </body></html>"#,
+            ))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let scraper = test_scraper(&server);
+        let client = reqwest::Client::new();
+        let entries = scraper.fetch_paper_list(&client, 2025).await.unwrap();
+
+        assert_eq!(entries.len(), 2);
+        assert!(!scraper.details_are_local());
+        let main = entries
+            .iter()
+            .find(|entry| entry.title == "Main Paper")
+            .unwrap();
+        let creative = entries
+            .iter()
+            .find(|entry| entry.title == "Creative Paper")
+            .unwrap();
+        assert_eq!(creative.track.as_deref(), Some("Creative AI"));
+
+        let main_paper = scraper.fetch_paper_detail(&client, main).await.unwrap();
+        let creative_paper = scraper.fetch_paper_detail(&client, creative).await.unwrap();
+        assert_eq!(main_paper.r#abstract, "Abstract from MiniConf JSON");
+        assert_eq!(main_paper.authors, vec!["MiniConf Author"]);
+        assert_eq!(
+            creative_paper.r#abstract,
+            "Abstract from the proceedings page."
+        );
+        assert_eq!(creative_paper.authors, vec!["Proceedings Author"]);
+        assert_eq!(creative_paper.categories, vec!["Creative AI"]);
+    }
+
+    #[tokio::test]
+    async fn datasets_entries_are_not_merged_into_miniconf() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/paper_files/paper/2025"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"<a href="/paper_files/paper/2025/hash/data-Abstract-Datasets_and_Benchmarks.html">Dataset Paper</a>
+                   <a href="/paper_files/paper/2025/hash/creative-Abstract-Creative_AI_Track.html">Creative Paper</a>"#,
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/static/virtual/data/neurips-2025-orals-posters.json"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(miniconf_json_for(
+                    "Main Paper",
+                    "Main abstract",
+                    2025,
+                )),
+            )
+            .mount(&server)
+            .await;
+
+        let scraper = test_scraper(&server);
+        let entries = scraper
+            .fetch_paper_list(&reqwest::Client::new(), 2025)
+            .await
+            .unwrap();
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].title, "Main Paper");
+        assert_eq!(entries[1].title, "Creative Paper");
+        assert!(!entries.iter().any(|entry| entry.title == "Dataset Paper"));
+        assert!(!scraper.details_are_local());
+    }
+
+    #[tokio::test]
+    async fn creative_title_already_in_miniconf_is_not_merged() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/paper_files/paper/2025"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"<a href="/paper_files/paper/2025/hash/shared-Abstract-Creative_AI.html">Shared Title</a>
+                   <a href="/paper_files/paper/2025/hash/unique-Abstract-Creative_AI_Track.html">Unique Creative Paper</a>"#,
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/static/virtual/data/neurips-2025-orals-posters.json"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(miniconf_json_for(
+                    "Shared Title",
+                    "MiniConf wins",
+                    2025,
+                )),
+            )
+            .mount(&server)
+            .await;
+
+        let scraper = test_scraper(&server);
+        let entries = scraper
+            .fetch_paper_list(&reqwest::Client::new(), 2025)
+            .await
+            .unwrap();
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].title, "Shared Title");
+        assert_eq!(
+            entries[0].detail_url,
+            "https://openreview.net/forum?id=2025"
+        );
+        assert_eq!(entries[1].title, "Unique Creative Paper");
+        assert!(!scraper.details_are_local());
+    }
+
+    #[tokio::test]
+    async fn proceedings_with_main_and_creative_tracks_are_returned_unchanged() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/paper_files/paper/2024"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"<a href="/paper_files/paper/2024/hash/main-Abstract-Conference.html">Main Paper</a>
+                   <a href="/paper_files/paper/2024/hash/creative-Abstract-Creative_AI_Track.html">Creative Paper</a>"#,
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/static/virtual/data/neurips-2024-orals-posters.json"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&server)
+            .await;
+
+        let scraper = test_scraper(&server);
+        let entries = scraper
+            .fetch_paper_list(&reqwest::Client::new(), 2024)
+            .await
+            .unwrap();
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].track.as_deref(), Some("Conference"));
+        assert_eq!(entries[1].track.as_deref(), Some("Creative AI"));
+    }
+
+    #[tokio::test]
+    async fn changing_year_clears_creative_detail_source_state() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/paper_files/paper/2025"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"<a href="/paper_files/paper/2025/hash/reused-Abstract-Creative_AI_Track.html">Reused Title</a>"#,
+            ))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/static/virtual/data/neurips-2025-orals-posters.json"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(miniconf_json_for(
+                    "First Main Paper",
+                    "First main abstract",
+                    2025,
+                )),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/paper_files/paper/2026"))
+            .respond_with(ResponseTemplate::new(404))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/static/virtual/data/neurips-2026-orals-posters.json"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_string(miniconf_json_for(
+                    "Reused Title",
+                    "Second year MiniConf abstract",
+                    2026,
+                )),
+            )
+            .mount(&server)
+            .await;
+
+        let scraper = test_scraper(&server);
+        let client = reqwest::Client::new();
+        let first_entries = scraper.fetch_paper_list(&client, 2025).await.unwrap();
+        assert_eq!(first_entries.len(), 2);
+        assert!(!scraper.details_are_local());
+
+        let second_entries = scraper.fetch_paper_list(&client, 2026).await.unwrap();
+        assert_eq!(second_entries.len(), 1);
+        assert!(scraper.details_are_local());
+        let paper = scraper
+            .fetch_paper_detail(&client, &second_entries[0])
+            .await
+            .unwrap();
+        assert_eq!(paper.r#abstract, "Second year MiniConf abstract");
+        assert_eq!(paper.authors, vec!["MiniConf Author"]);
     }
 }

@@ -104,6 +104,8 @@ Years run up to the current year. Asking for an edition that has not been publis
 
 Venues marked **No** or **Partial** can be completed with [`enrich`](cli.md#enrich).
 
+NeurIPS Creative AI Track papers are taken from the proceedings site, including years when the main conference papers come from the neurips.cc JSON fallback.
+
 ## Notes per source
 
 ### DBLP

@@ -55,7 +55,9 @@ fn parse_paper_list(html: &str, base_url: &str) -> Result<Vec<PaperListEntry>> {
                 continue;
             }
 
-            let track = if detail_url.contains("Datasets_and_Benchmarks") {
+            let track = if detail_url.contains("-Abstract-Creative_AI") {
+                Some("Creative AI".to_string())
+            } else if detail_url.contains("Datasets_and_Benchmarks") {
                 Some("Datasets and Benchmarks".to_string())
             } else {
                 Some("Conference".to_string())
@@ -96,6 +98,25 @@ mod tests {
         assert_eq!(
             entries[1].track,
             Some("Datasets and Benchmarks".to_string())
+        );
+    }
+
+    #[test]
+    fn test_parse_paper_list_creative_ai_track_variants() {
+        let html = r#"
+        <html><body>
+        <a href="/paper_files/paper/2025/hash/aaa-Abstract-Creative_AI_Track.html">Creative Track Paper</a>
+        <a href="/paper_files/paper/2025/hash/bbb-Abstract-Creative_AI.html">Creative Paper</a>
+        </body></html>
+        "#;
+
+        let entries = parse_paper_list(html, "https://papers.neurips.cc").unwrap();
+
+        assert_eq!(entries.len(), 2);
+        assert!(
+            entries
+                .iter()
+                .all(|entry| entry.track.as_deref() == Some("Creative AI"))
         );
     }
 

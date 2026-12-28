@@ -161,7 +161,13 @@ fn get_track(document: &Html) -> Option<String> {
         .join(" ")
         .trim()
         .to_string();
-    if text.is_empty() { None } else { Some(text) }
+    if text.is_empty() {
+        None
+    } else if text == "Creative AI Track" {
+        Some("Creative AI".to_string())
+    } else {
+        Some(text)
+    }
 }
 
 #[cfg(test)]
@@ -228,6 +234,28 @@ mod tests {
         assert_eq!(paper.title, "Fallback Title");
         assert_eq!(paper.authors, vec!["Author One"]);
         assert_eq!(paper.r#abstract, "Abstract from blockquote.");
+    }
+
+    #[test]
+    fn test_parse_creative_ai_detail_uses_canonical_track_name() {
+        let html = r#"
+        <html><head>
+            <meta name="citation_title" content="Creative Paper">
+        </head><body>
+            <blockquote>Creative abstract.</blockquote>
+            <span class="paper-track">Creative AI Track</span>
+        </body></html>
+        "#;
+        let entry = PaperListEntry {
+            title: "Creative Paper".to_string(),
+            authors: Vec::new(),
+            detail_url: "https://papers.neurips.cc/paper_files/paper/2025/hash/creative-Abstract-Creative_AI_Track.html".to_string(),
+            track: Some("Creative AI".to_string()),
+        };
+
+        let paper = parse_paper_detail(html, &entry, "neurips", 2025).unwrap();
+
+        assert_eq!(paper.categories, vec!["Creative AI"]);
     }
 
     #[test]

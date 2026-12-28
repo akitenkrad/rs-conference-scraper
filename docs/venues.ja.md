@@ -104,6 +104,8 @@
 
 アブストラクトが «なし» や «一部» の学会は，[`enrich`](cli.ja.md#enrich) で補えます．
 
+NeurIPS の Creative AI Track は，本会議の論文を neurips.cc の一覧 JSON から取る年も予稿集サイトから取得します．
+
 ## 取得元ごとの注意
 
 ### DBLP
