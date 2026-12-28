@@ -9,10 +9,13 @@ use tokio::sync::{Mutex, Semaphore};
 use tokio::time::Instant;
 
 use crate::cache::CacheDb;
+use crate::cache::db::CachedPaperIdentity;
 use crate::cli::{SyncArgs, parse_year_range};
 use crate::conference;
 use crate::scraper::build_http_client;
-use crate::types::{Paper, PaperListEntry, compute_id, publication_url_key};
+use crate::types::{
+    Paper, PaperListEntry, compute_id, normalize_title_for_matching, publication_url_key, url_host,
+};
 
 pub mod progress;
 
@@ -202,18 +205,145 @@ fn is_pending(
     !publication_url_key(&entry.detail_url).is_some_and(|key| known_url_keys.contains(&key))
 }
 
-/// 保存する直前に，一意な論文 URL が既にある論文を除く．残した論文のキーは集合に足す
-/// （同じバッチの中の重複も除くため）．除いた件数を返す．
-fn drop_known_publication_urls(
+#[derive(Debug, Default)]
+struct CrossSourceTitleIndex {
+    cached_hosts_by_title: HashMap<String, HashSet<String>>,
+}
+
+impl CrossSourceTitleIndex {
+    fn new(entries: &[PaperListEntry], cached_papers: &[CachedPaperIdentity]) -> Self {
+        let current_ids: HashSet<String> = entries
+            .iter()
+            .map(|entry| compute_id(&entry.title))
+            .collect();
+        let mut current_ids_by_title: HashMap<String, HashSet<String>> = HashMap::new();
+        for entry in entries {
+            let title = normalize_title_for_matching(&entry.title);
+            if !title.is_empty() {
+                current_ids_by_title
+                    .entry(title)
+                    .or_default()
+                    .insert(compute_id(&entry.title));
+            }
+        }
+
+        let ambiguous_titles: HashSet<&str> = current_ids_by_title
+            .iter()
+            .filter_map(|(title, ids)| (ids.len() >= 2).then_some(title.as_str()))
+            .collect();
+        let mut cached_hosts_by_title: HashMap<String, HashSet<String>> = HashMap::new();
+        for paper in cached_papers {
+            let title = normalize_title_for_matching(&paper.title);
+            if title.is_empty()
+                || ambiguous_titles.contains(title.as_str())
+                || current_ids.contains(&paper.id)
+            {
+                continue;
+            }
+            if let Some(host) = url_host(&paper.url) {
+                cached_hosts_by_title.entry(title).or_default().insert(host);
+            }
+        }
+
+        Self {
+            cached_hosts_by_title,
+        }
+    }
+}
+
+/// 題名が同じで，現在の取得元とは別ホストに保存済みの論文か．
+fn is_cross_source_title_duplicate(title: &str, url: &str, index: &CrossSourceTitleIndex) -> bool {
+    let title = normalize_title_for_matching(title);
+    if title.is_empty() {
+        return false;
+    }
+    let Some(host) = url_host(url) else {
+        return false;
+    };
+    index
+        .cached_hosts_by_title
+        .get(&title)
+        .is_some_and(|cached_hosts| cached_hosts.iter().any(|cached| cached != &host))
+}
+
+struct PendingSelection {
+    entries: Vec<PaperListEntry>,
+    title_index: CrossSourceTitleIndex,
+    cross_source_title_duplicates: usize,
+}
+
+fn select_pending_entries(
+    entries: Vec<PaperListEntry>,
+    fetched_ids: &HashSet<String>,
+    known_url_keys: &HashSet<String>,
+    cached_papers: &[CachedPaperIdentity],
+) -> PendingSelection {
+    let title_index = CrossSourceTitleIndex::new(&entries, cached_papers);
+    let mut cross_source_title_duplicates = 0;
+    let entries = entries
+        .into_iter()
+        .filter(|entry| {
+            if !is_pending(entry, fetched_ids, known_url_keys) {
+                return false;
+            }
+            if is_cross_source_title_duplicate(&entry.title, &entry.detail_url, &title_index) {
+                cross_source_title_duplicates += 1;
+                return false;
+            }
+            true
+        })
+        .collect();
+    PendingSelection {
+        entries,
+        title_index,
+        cross_source_title_duplicates,
+    }
+}
+
+fn log_cross_source_title_duplicates(conference: &str, year: u16, count: usize) {
+    if count > 0 {
+        tracing::info!(
+            "[{}] Year {}: skipped {} papers matched by title from another source",
+            conference,
+            year,
+            count
+        );
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SaveDuplicateCounts {
+    publication_urls: usize,
+    cross_source_titles: usize,
+}
+
+/// 保存する直前に，既存の URL 判定を優先して重複を除く．残した論文の URL キーは
+/// 集合に足し，同じバッチの重複も除く．
+fn drop_known_publications(
     papers: &mut Vec<Paper>,
     known_url_keys: &mut HashSet<String>,
-) -> usize {
-    let before = papers.len();
-    papers.retain(|p| match publication_url_key(&p.url) {
-        Some(key) => known_url_keys.insert(key),
-        None => true,
+    title_index: &CrossSourceTitleIndex,
+) -> SaveDuplicateCounts {
+    let mut duplicates = SaveDuplicateCounts::default();
+    papers.retain(|paper| {
+        let url_key = publication_url_key(&paper.url);
+        if url_key
+            .as_ref()
+            .is_some_and(|key| known_url_keys.contains(key))
+        {
+            duplicates.publication_urls += 1;
+            return false;
+        }
+        if is_cross_source_title_duplicate(&paper.title, &paper.url, title_index) {
+            duplicates.cross_source_titles += 1;
+            return false;
+        }
+        if let Some(key) = url_key {
+            known_url_keys.insert(key);
+        }
+        true
     });
-    before - papers.len()
+    duplicates
 }
 
 fn reconcile_paper_year(paper: &mut Paper, sync_year: u16) -> bool {
@@ -301,30 +431,34 @@ async fn run_sync_single(
             continue;
         }
 
-        // 同年の題 ID または同じ会議の一意な論文 URL が保存済みの論文を除く
+        // 同年の題 ID，同じ会議の一意な論文 URL，または取得元をまたぐ同年同題の論文を除く
         let fetched_ids = db.fetched_ids(scraper.id(), *year)?;
         let mut known_url_keys = db.publication_url_keys(scraper.id())?;
-        let pending: Vec<_> = paper_entries
-            .into_iter()
-            .filter(|e| is_pending(e, &fetched_ids, &known_url_keys))
-            .collect();
+        let cached_papers = db.cached_paper_identities(scraper.id(), *year)?;
+        let selection =
+            select_pending_entries(paper_entries, &fetched_ids, &known_url_keys, &cached_papers);
+        let pending = selection.entries;
+        let title_index = selection.title_index;
+        let mut cross_source_title_duplicates = selection.cross_source_title_duplicates;
+        let already_fetched = total - pending.len();
 
         progress.log(&format!(
             "Year {}: {} total, {} already fetched, {} to fetch",
             year,
             total,
-            fetched_ids.len(),
+            already_fetched,
             pending.len()
         ));
 
         if pending.is_empty() {
+            log_cross_source_title_duplicates(scraper.id(), *year, cross_source_title_duplicates);
             let total_count = db.fetched_ids(scraper.id(), *year)?.len();
             db.mark_completed(scraper.id(), *year, total_count)?;
             progress.finish_year();
             continue;
         }
 
-        let skipped = fetched_ids.len() as u64;
+        let skipped = already_fetched as u64;
         let paper_bar = progress.start_papers(*year, pending.len() as u64, skipped);
 
         // Process in checkpoint-sized chunks
@@ -380,11 +514,13 @@ async fn run_sync_single(
             }
             failed_papers += errors.len();
 
-            let duplicates = drop_known_publication_urls(&mut buffer, &mut known_url_keys);
-            if duplicates > 0 {
+            let duplicates =
+                drop_known_publications(&mut buffer, &mut known_url_keys, &title_index);
+            cross_source_title_duplicates += duplicates.cross_source_titles;
+            if duplicates.publication_urls > 0 {
                 progress.log(&format!(
                     "Year {}: skipped {} papers whose publication URL is already cached",
-                    year, duplicates
+                    year, duplicates.publication_urls
                 ));
             }
             let inserted = db.insert_papers(&buffer)?;
@@ -397,6 +533,7 @@ async fn run_sync_single(
         }
 
         paper_bar.finish_with_message("done");
+        log_cross_source_title_duplicates(scraper.id(), *year, cross_source_title_duplicates);
 
         let total_count = db.fetched_ids(scraper.id(), *year)?.len();
         // 取れなかった論文がある年は completed にしない（--incremental で次回その分だけ取り直す）
@@ -442,6 +579,11 @@ fn incomplete_result(name: &str, incomplete: &[String]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cache::db::CachedPaperIdentity;
+    use crate::conference::ConferenceScraper;
+    use anyhow::Result;
+    use async_trait::async_trait;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn sample_paper(year: u16) -> crate::types::Paper {
         crate::types::Paper {
@@ -487,6 +629,339 @@ mod tests {
         items.iter().map(|s| s.to_string()).collect()
     }
 
+    fn cached(id: &str, title: &str, url: &str) -> CachedPaperIdentity {
+        CachedPaperIdentity {
+            id: id.to_string(),
+            title: title.to_string(),
+            url: url.to_string(),
+        }
+    }
+
+    fn title_index(
+        entries: &[PaperListEntry],
+        cached_papers: &[CachedPaperIdentity],
+    ) -> CrossSourceTitleIndex {
+        CrossSourceTitleIndex::new(entries, cached_papers)
+    }
+
+    #[test]
+    fn cross_source_title_match_ignores_case_and_repeated_whitespace() {
+        let entries = vec![entry("A  MIXED\tTitle", "https://papers.new.example/paper")];
+        let index = title_index(
+            &entries,
+            &[cached(
+                "old-id",
+                "a mixed title",
+                "https://openreview.net/forum?id=old",
+            )],
+        );
+
+        assert!(is_cross_source_title_duplicate(
+            &entries[0].title,
+            &entries[0].detail_url,
+            &index
+        ));
+    }
+
+    #[test]
+    fn punctuation_difference_is_not_a_cross_source_title_match() {
+        let entries = vec![entry("Model A", "https://new.example/paper")];
+        let index = title_index(
+            &entries,
+            &[cached("old-id", "Model-A", "https://old.example/paper")],
+        );
+
+        assert!(!is_cross_source_title_duplicate(
+            &entries[0].title,
+            &entries[0].detail_url,
+            &index
+        ));
+    }
+
+    #[test]
+    fn same_or_unknown_source_is_not_a_cross_source_title_match() {
+        let same_host = vec![entry("Same Title", "https://OLD.example/new-path")];
+        let missing_url = vec![entry("Same Title", "")];
+        let missing_cached_url = vec![entry("Same Title", "https://new.example/paper")];
+        let empty_title = vec![entry(" \n\t ", "https://new.example/paper")];
+        let stored = [cached(
+            "old-id",
+            "same title",
+            "https://old.example/old-path",
+        )];
+
+        let same_host_index = title_index(&same_host, &stored);
+        assert!(!is_cross_source_title_duplicate(
+            &same_host[0].title,
+            &same_host[0].detail_url,
+            &same_host_index
+        ));
+
+        let missing_url_index = title_index(&missing_url, &stored);
+        assert!(!is_cross_source_title_duplicate(
+            &missing_url[0].title,
+            &missing_url[0].detail_url,
+            &missing_url_index
+        ));
+
+        let missing_cached_url_index =
+            title_index(&missing_cached_url, &[cached("old-id", "same title", "")]);
+        assert!(!is_cross_source_title_duplicate(
+            &missing_cached_url[0].title,
+            &missing_cached_url[0].detail_url,
+            &missing_cached_url_index
+        ));
+
+        let empty_title_index = title_index(
+            &empty_title,
+            &[cached("old-id", " \t ", "https://old.example/paper")],
+        );
+        assert!(!is_cross_source_title_duplicate(
+            &empty_title[0].title,
+            &empty_title[0].detail_url,
+            &empty_title_index
+        ));
+    }
+
+    #[test]
+    fn stored_paper_still_present_in_current_list_disables_title_rule() {
+        let entries = vec![
+            entry("Original Title", "https://old.example/current"),
+            entry(" original title ", "https://new.example/current"),
+        ];
+        let stored = [cached(
+            &compute_id("Original Title"),
+            "Original Title",
+            "https://old.example/stored",
+        )];
+        let index = title_index(&entries, &stored);
+
+        assert!(!is_cross_source_title_duplicate(
+            &entries[1].title,
+            &entries[1].detail_url,
+            &index
+        ));
+    }
+
+    #[test]
+    fn ambiguous_normalized_title_in_current_list_disables_title_rule() {
+        let entries = vec![
+            entry("Ambiguous Title", "https://new.example/one"),
+            entry(" ambiguous  title ", "https://new.example/two"),
+        ];
+        let index = title_index(
+            &entries,
+            &[cached(
+                "old-id",
+                "AMBIGUOUS TITLE",
+                "https://old.example/stored",
+            )],
+        );
+
+        assert!(!is_cross_source_title_duplicate(
+            &entries[0].title,
+            &entries[0].detail_url,
+            &index
+        ));
+        assert!(!is_cross_source_title_duplicate(
+            &entries[1].title,
+            &entries[1].detail_url,
+            &index
+        ));
+    }
+
+    #[test]
+    fn final_paper_url_uses_the_same_cross_source_title_rule() {
+        let entries = vec![entry("new title", "https://old.example/listing")];
+        let index = title_index(
+            &entries,
+            &[cached("old-id", "New Title", "https://old.example/stored")],
+        );
+
+        assert!(!is_cross_source_title_duplicate(
+            &entries[0].title,
+            &entries[0].detail_url,
+            &index
+        ));
+        assert!(is_cross_source_title_duplicate(
+            "new title",
+            "https://new.example/final",
+            &index
+        ));
+    }
+
+    #[test]
+    fn pending_selection_counts_only_cross_source_title_duplicates() {
+        let entries = vec![
+            entry("Known ID", "https://new.example/known-id"),
+            entry("Known DOI", "https://doi.org/10.1/known"),
+            entry("title from new source", "https://new.example/title"),
+            entry("Genuinely New", "https://new.example/new"),
+        ];
+        let fetched_ids = set(&[&compute_id("Known ID")]);
+        let known_urls = set(&["https://doi.org/10.1/known"]);
+        let stored = [cached(
+            "old-id",
+            "Title From New Source",
+            "https://old.example/title",
+        )];
+
+        let selection = select_pending_entries(entries, &fetched_ids, &known_urls, &stored);
+
+        assert_eq!(selection.entries.len(), 1);
+        assert_eq!(selection.entries[0].title, "Genuinely New");
+        assert_eq!(selection.cross_source_title_duplicates, 1);
+    }
+
+    #[test]
+    fn final_papers_are_removed_by_the_cross_source_title_rule() {
+        let entries = vec![entry("new title", "https://old.example/listing")];
+        let index = title_index(
+            &entries,
+            &[cached("old-id", "New Title", "https://old.example/stored")],
+        );
+        let mut papers = vec![Paper {
+            id: compute_id("new title"),
+            title: "new title".to_string(),
+            url: "https://new.example/final".to_string(),
+            ..sample_paper(2026)
+        }];
+
+        let duplicates = drop_known_publications(&mut papers, &mut HashSet::new(), &index);
+        assert_eq!(duplicates.cross_source_titles, 1);
+        assert_eq!(duplicates.publication_urls, 0);
+        assert!(papers.is_empty());
+    }
+
+    #[test]
+    fn final_publication_url_match_takes_priority_over_the_title_rule() {
+        let entries = vec![entry("new title", "https://old.example/listing")];
+        let index = title_index(
+            &entries,
+            &[cached("old-id", "New Title", "https://old.example/stored")],
+        );
+        let mut papers = vec![Paper {
+            id: compute_id("new title"),
+            title: "new title".to_string(),
+            url: "https://doi.org/10.1/known".to_string(),
+            ..sample_paper(2026)
+        }];
+        let mut known_urls = set(&["https://doi.org/10.1/known"]);
+
+        let duplicates = drop_known_publications(&mut papers, &mut known_urls, &index);
+
+        assert_eq!(duplicates.publication_urls, 1);
+        assert_eq!(duplicates.cross_source_titles, 0);
+        assert!(papers.is_empty());
+    }
+
+    struct SourceSwitchScraper {
+        detail_calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl ConferenceScraper for SourceSwitchScraper {
+        fn id(&self) -> &str {
+            "test-conf"
+        }
+
+        fn name(&self) -> &str {
+            "Test Conference"
+        }
+
+        fn backend_id(&self) -> &str {
+            "test-backend"
+        }
+
+        async fn fetch_years(&self, _client: &reqwest::Client) -> Result<Vec<u16>> {
+            Ok(vec![2026])
+        }
+
+        async fn fetch_paper_list(
+            &self,
+            _client: &reqwest::Client,
+            _year: u16,
+        ) -> Result<Vec<PaperListEntry>> {
+            Ok(vec![entry(
+                "source switch paper",
+                "https://old.example/listing",
+            )])
+        }
+
+        async fn fetch_paper_detail(
+            &self,
+            _client: &reqwest::Client,
+            entry: &PaperListEntry,
+        ) -> Result<Paper> {
+            self.detail_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(Paper {
+                id: compute_id(&entry.title),
+                conference: self.id().to_string(),
+                year: 2026,
+                title: entry.title.clone(),
+                authors: Vec::new(),
+                r#abstract: String::new(),
+                url: "https://new.example/final".to_string(),
+                pdf_url: None,
+                categories: Vec::new(),
+                hash: "new-hash".to_string(),
+            })
+        }
+
+        fn details_are_local(&self) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn syncing_twice_after_a_source_switch_does_not_add_a_duplicate() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = CacheDb::open(dir.path()).unwrap();
+        db.insert_papers(&[Paper {
+            id: compute_id("Source Switch Paper"),
+            conference: "test-conf".to_string(),
+            year: 2026,
+            title: "Source Switch Paper".to_string(),
+            authors: Vec::new(),
+            r#abstract: String::new(),
+            url: "https://old.example/stored".to_string(),
+            pdf_url: None,
+            categories: Vec::new(),
+            hash: "old-hash".to_string(),
+        }])
+        .unwrap();
+        drop(db);
+
+        let scraper = Arc::new(SourceSwitchScraper {
+            detail_calls: AtomicUsize::new(0),
+        });
+        let config = SyncConfig {
+            year: Some("2026".to_string()),
+            incremental: false,
+            force: false,
+            jobs: 1,
+            checkpoint: 1,
+        };
+
+        for _ in 0..2 {
+            run_sync_single(
+                scraper.clone(),
+                &config,
+                dir.path(),
+                RateLimiter::new(Duration::ZERO),
+                Arc::new(MultiProgress::new()),
+            )
+            .await
+            .unwrap();
+        }
+
+        let db = CacheDb::open(dir.path()).unwrap();
+        let papers = db.load_papers(Some("test-conf"), Some(&[2026])).unwrap();
+        assert_eq!(papers.len(), 1);
+        assert_eq!(papers[0].title, "Source Switch Paper");
+        assert_eq!(scraper.detail_calls.load(Ordering::SeqCst), 2);
+    }
+
     #[test]
     fn same_doi_with_different_title_is_not_pending() {
         // 既存の行 (OpenAlex 由来) は `&amp;` と `<i>` を持ち，Crossref 側は正規化した題で来る
@@ -501,7 +976,9 @@ mod tests {
             ..sample_paper(2026)
         }];
         let mut known = known_urls.clone();
-        assert_eq!(drop_known_publication_urls(&mut papers, &mut known), 1);
+        let duplicates =
+            drop_known_publications(&mut papers, &mut known, &CrossSourceTitleIndex::default());
+        assert_eq!(duplicates.publication_urls, 1);
         assert!(papers.is_empty());
     }
 
@@ -521,7 +998,9 @@ mod tests {
             paper("New paper (again)", "https://doi.org/10.1177/NEW"),
         ];
         let mut known = known_urls.clone();
-        assert_eq!(drop_known_publication_urls(&mut papers, &mut known), 1);
+        let duplicates =
+            drop_known_publications(&mut papers, &mut known, &CrossSourceTitleIndex::default());
+        assert_eq!(duplicates.publication_urls, 1);
         assert_eq!(papers.len(), 1);
         assert_eq!(papers[0].title, "New Paper");
     }
@@ -567,10 +1046,12 @@ mod tests {
             ),
         ];
 
-        assert_eq!(
-            drop_known_publication_urls(&mut papers, &mut HashSet::new()),
-            1
+        let duplicates = drop_known_publications(
+            &mut papers,
+            &mut HashSet::new(),
+            &CrossSourceTitleIndex::default(),
         );
+        assert_eq!(duplicates.publication_urls, 1);
         assert_eq!(papers.len(), 2);
         assert_eq!(papers[0].title, "First title");
         assert_eq!(papers[1].title, "Case-distinct ID");
@@ -602,7 +1083,9 @@ mod tests {
             },
         ];
         let mut known = known_urls.clone();
-        assert_eq!(drop_known_publication_urls(&mut papers, &mut known), 0);
+        let duplicates =
+            drop_known_publications(&mut papers, &mut known, &CrossSourceTitleIndex::default());
+        assert_eq!(duplicates, SaveDuplicateCounts::default());
         assert_eq!(papers.len(), 2);
     }
 

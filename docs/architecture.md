@@ -64,6 +64,8 @@ A paper's ID is `SHA-256(title)` (`types::compute_id`), and the cache key is `(i
 - The same title must be produced every time. Scrapers normalize titles consistently (for example, DBLP titles lose their trailing period and XML entities are decoded) — changing the normalization of an existing source creates duplicates under new IDs.
 - Two papers with identical titles in the same venue and year are stored once.
 
+When a venue and year change source, a cached paper is also skipped if its title differs only in Unicode case or whitespace and the URL hosts differ. This fallback is limited to the same venue and year, and is disabled when a host is unknown, the cached title ID remains in the current listing, or the normalized title is ambiguous in that listing.
+
 ## Cache schema
 
 `cache.db` in `--cache-dir`:

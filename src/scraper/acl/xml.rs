@@ -40,7 +40,12 @@ pub fn parse_xml(xml: &str, conference: &str, year: u16) -> Result<ParsedPapers>
         let volume_id = volume.attribute("id").unwrap_or("");
         let track = map_volume_id_to_track(volume_id);
 
-        for paper_node in volume.children().filter(|n| n.has_tag_name("paper")) {
+        // 論文集の前付け (Front Matter) も `<paper type="frontmatter">` として載っているので除く
+        // (2026-12-24 に ACL Anthology が全年のデータをこの形式へ変えた)．
+        for paper_node in volume
+            .children()
+            .filter(|n| n.has_tag_name("paper") && n.attribute("type") != Some("frontmatter"))
+        {
             let title = match get_child_text(&paper_node, "title") {
                 Some(t) if !t.is_empty() => t,
                 _ => continue,
@@ -157,6 +162,36 @@ mod tests {
             Some("https://aclanthology.org/2024.acl-long.1.pdf".to_string())
         );
         assert_eq!(paper.id, compute_id("Test Paper Title"));
+    }
+
+    #[test]
+    fn skips_front_matter_by_type_and_keeps_papers_with_the_same_title() {
+        let xml = r#"<?xml version='1.0' encoding='UTF-8'?>
+        <collection id="2025.naacl">
+          <volume id="long" type="proceedings">
+            <paper id="0" type="frontmatter">
+              <title>Front Matter</title>
+              <pdf hash="43ffc4cf"/>
+            </paper>
+            <paper id="1">
+              <title>Real Paper</title>
+              <url>2025.naacl-long.1</url>
+            </paper>
+            <paper id="2">
+              <title>Front Matter</title>
+              <url>2025.naacl-long.2</url>
+            </paper>
+          </volume>
+        </collection>"#;
+
+        let result = parse_xml(xml, "naacl", 2025).unwrap();
+        let titles: Vec<_> = result.entries.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, vec!["Real Paper", "Front Matter"]);
+        assert_eq!(result.papers.len(), 2);
+        assert_eq!(
+            result.papers[1].url,
+            "https://aclanthology.org/2025.naacl-long.2/"
+        );
     }
 
     #[test]

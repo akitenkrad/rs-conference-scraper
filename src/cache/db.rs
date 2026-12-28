@@ -31,6 +31,13 @@ pub struct PaperStats {
     pub abstract_by_year: Vec<(u16, usize, usize)>, // (year, with_abstract, without_abstract)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CachedPaperIdentity {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+}
+
 impl CacheDb {
     /// 論文をバッチ挿入（INSERT OR IGNORE で冪等）
     pub fn insert_papers(&mut self, papers: &[Paper]) -> Result<usize> {
@@ -70,6 +77,27 @@ impl CacheDb {
             .query_map(params![conference, year], |row| row.get(0))?
             .collect::<Result<HashSet<String>, _>>()?;
         Ok(ids)
+    }
+
+    /// 指定した会議・年に保存済みの論文から，重複照合に必要な値だけを返す．
+    pub(crate) fn cached_paper_identities(
+        &self,
+        conference: &str,
+        year: u16,
+    ) -> Result<Vec<CachedPaperIdentity>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, title, url FROM papers WHERE conference=?1 AND year=?2")?;
+        let papers = stmt
+            .query_map(params![conference, year], |row| {
+                Ok(CachedPaperIdentity {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    url: row.get(2)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(papers)
     }
 
     /// 会議の保存済み論文から，一意な論文 URL の重複照合キーを返す（年は問わない）
@@ -587,6 +615,27 @@ mod tests {
         assert!(ids.contains("p1"));
         assert!(ids.contains("p2"));
         assert!(!ids.contains("p3"));
+    }
+
+    #[test]
+    fn cached_paper_identities_are_limited_to_one_conference_and_year() {
+        let mut db = open_test_db();
+        let mut matching = make_test_paper("matching", "neurips", 2026);
+        matching.title = "Stored Title".to_string();
+        matching.url = "https://old.example/paper".to_string();
+        db.insert_papers(&[
+            matching,
+            make_test_paper("other-year", "neurips", 2025),
+            make_test_paper("other-conference", "icml", 2026),
+        ])
+        .unwrap();
+
+        let identities = db.cached_paper_identities("neurips", 2026).unwrap();
+
+        assert_eq!(identities.len(), 1);
+        assert_eq!(identities[0].id, "matching");
+        assert_eq!(identities[0].title, "Stored Title");
+        assert_eq!(identities[0].url, "https://old.example/paper");
     }
 
     #[test]

@@ -8,6 +8,23 @@ pub fn compute_id(title: &str) -> String {
     format!("{:x}", hasher.finalize())
 }
 
+/// 取得元をまたぐ題名照合用に，大文字小文字と空白だけを正規化する．
+pub(crate) fn normalize_title_for_matching(title: &str) -> String {
+    title
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// URL のホスト名を小文字で返す．空文字や URL として解析できない値は対象外にする．
+pub(crate) fn url_host(url: &str) -> Option<String> {
+    reqwest::Url::parse(url.trim())
+        .ok()?
+        .host_str()
+        .map(str::to_lowercase)
+}
+
 /// 論文を一意に指す URL なら，重複照合用のキーを返す．
 ///
 /// DOI は従来どおり URL 全体を小文字にする．OpenReview は forum の ID だけを使い，
@@ -83,5 +100,30 @@ mod tests {
             publication_url_key(" HTTPS://DOI.ORG/10.1177/AbC "),
             Some("https://doi.org/10.1177/abc".to_string())
         );
+    }
+
+    #[test]
+    fn title_matching_normalization_only_folds_case_and_whitespace() {
+        assert_eq!(
+            normalize_title_for_matching("  A\tMIXED\n  Title  "),
+            "a mixed title"
+        );
+        assert_eq!(normalize_title_for_matching("Model-A"), "model-a");
+        assert_eq!(normalize_title_for_matching("Ä TITLE"), "ä title");
+        assert_ne!(
+            normalize_title_for_matching("Model-A"),
+            normalize_title_for_matching("Model A")
+        );
+        assert_eq!(normalize_title_for_matching(" \n\t "), "");
+    }
+
+    #[test]
+    fn url_host_is_lowercase_and_rejects_empty_or_unparseable_urls() {
+        assert_eq!(
+            url_host(" HTTPS://Papers.Example.ORG/paper/1 "),
+            Some("papers.example.org".to_string())
+        );
+        assert_eq!(url_host(""), None);
+        assert_eq!(url_host("not a URL"), None);
     }
 }
